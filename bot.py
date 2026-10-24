@@ -16,7 +16,7 @@ from telegram.ext import (
     filters,
 )
 
-TOKEN = "PUT_YOUR_TOKEN_HERE"
+TOKEN = "8944546455:AAF2nHvj66znk2XfBjjao0vY07XfJpD0iRc"
 NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
 LAST_SENT = set()

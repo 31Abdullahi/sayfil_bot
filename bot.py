@@ -1,287 +1,91 @@
 from flask import Flask
 import threading
-app = Flask(__name__)
-@app.route('/')
-def home(): return "Bot is Alive!"
-def run_web(): app.run(host='0.0.0.0', port=10000)
-threading.Thread(target=run_web, daemon=True).start()
 import logging
+import requests
+import asyncio
+import os
 from datetime import datetime, timezone, timedelta
 from telegram import Update, ChatPermissions
-from telegram.ext import (
-    ApplicationBuilder,
-    ContextTypes,
-    CommandHandler,
-    MessageHandler,
-    filters,
-)
-import requests
-import os
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
 
-# Enable logging
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
+# ===== RENDER WEB SERVICE FIX (FAKE WEBSITE) =====
+app_web = Flask(__name__)
+@app_web.route('/')
+def home(): return "EMMAKELLYFX Bot is Alive!"
+
+def run_web():
+    app_web.run(host='0.0.0.0', port=10000)
+
+threading.Thread(target=run_web, daemon=True).start()
+# ===============================================
+
+# ===== READ FROM RENDER KEY/VALUE (SAFE) =====
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = os.getenv("ADMIN_ID")
+if ADMIN_ID:
+    ADMIN_ID = int(ADMIN_ID)
+else:
+    ADMIN_ID = 0
+
+if not BOT_TOKEN:
+    raise ValueError("BOT_TOKEN not set in Render Environment Variables!")
+
+logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Fetch token from environment variable securely (fallback to placeholder if local)
-TOKEN = os.getenv("TOKEN", "PUT_YOUR_TOKEN_HERE")
-
-# Global states for Auto-News, active broadcast chats, and duplicate prevention
-ACTIVE_CHATS = set()
 LAST_SENT = set()
+AUTO_NEWS_ENABLED = {}
+WAT = timezone(timedelta(hours=1))
+BULLY_WORDS = ["fuck you", "idiot", "stupid", "mumu", "ode", "bastard", "fool", "dumb", "useless", "scam you", "you dey craze", "olodo", "fuck", "bitch", "asshole"]
 
+def get_high_news():
+    try:
+        r = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=15)
+        return [n for n in r.json() if n.get("impact") == "High"]
+    except:
+        return []
 
-# ==========================================
-# 1. WELCOME & GOODBYE SYSTEM
-# ==========================================
 async def welcome_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    for member in update.message.new_chat_members:
-        if member.id == context.bot.id:
-            continue
-        chat_title = update.effective_chat.title
-        name = member.first_name
-        text = f"Welcome {name}! 🎉 to {chat_title}, read pinned 📌, use /news for high news"
+    for m in update.message.new_chat_members:
+        text = """🎉 Welcome "{m.first_name}" to EMMAKELLYFX Trading Community!
+📋 Community Rules:
+ * Be respectful to all members
+ * No spam or advertising
+ * No pornography or NSFW content
+ * No scams or fake signals
+ * Use English or Nigerian Pidgin
+💡 Trading Etiquette:
+• Share knowledge and help others
+• Discuss markets responsibly
+• Manage your risk
+Enjoy your stay! 🎉"""
         await update.message.reply_text(text)
-
 
 async def goodbye(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message.left_chat_member:
-        name = update.message.left_chat_member.first_name
-        logger.info(f"Member left: {name}")
+        await update.message.reply_text(f"Goodbye {update.message.left_chat_member.first_name} 👋")
 
-
-# ==========================================
-# 2. ANTI-LINK / ANTI-SPAM SYSTEM
-# ==========================================
-async def check_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text:
-        return
-
-    message_text = update.message.text.lower()
-    link_indicators = ["http://", "https://", "t.me/", "telegram.me", "www."]
-
-    if any(indicator in message_text for indicator in link_indicators):
-        chat = update.effective_chat
-        user = update.effective_user
-
-        try:
-            admins = await context.bot.get_chat_administrators(chat.id)
-            admin_ids = [admin.user.id for admin in admins]
-
-            if user.id not in admin_ids:
-                await update.message.delete()
-                warning = await chat.send_message(
-                    f"Links not allowed for non-admins ❌, @{user.username or user.first_name}"
-                )
-                context.job_queue.run_once(
-                    delete_message_job, 5, data=warning
-                )
-        except Exception as e:
-            logger.error(
-                f"Failed to check admin status or delete message: {e}"
-            )
-
-
-async def delete_message_job(context: ContextTypes.DEFAULT_TYPE):
-    job = context.job
+async def delete_warn(context):
     try:
-        await context.bot.delete_message(
-            chat_id=job.data.chat_id, message_id=job.data.message_id
-        )
-    except Exception:
+        await context.bot.delete_message(context.job.chat_id, context.job.data)
+    except:
         pass
 
-
-# ==========================================
-# 3. MODERATION COMMANDS
-# ==========================================
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "Bot is active and running moderation & news features! 🚀"
-    )
-
-
-async def ban(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message.reply_to_message:
-        await update.message.reply_text(
-            "Please reply to the user you want to ban."
-        )
+async def check_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
         return
+    text = update.message.text.lower()
+    user_id = update.effective_user.id
     chat_id = update.effective_chat.id
-    user_to_ban = update.message.reply_to_message.from_user.id
-    try:
-        await context.bot.ban_chat_member(chat_id, user_to_ban)
-        await update.message.reply_text(
-            f"User {update.message.reply_to_message.from_user.first_name} has been banned. 🔨"
-        )
-    except Exception as e:
-        await update.message.reply_text(f"Failed to ban user: {e}")
 
-
-async def unban(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.args:
-        await update.message.reply_text("Please provide the User ID to unban.")
-        return
-    chat_id = update.effective_chat.id
-    try:
-        user_id = int(context.args[0])
-        await context.bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
-        await update.message.reply_text(
-            f"User with ID {user_id} has been unbanned. ✅"
-        )
-    except Exception as e:
-        await update.message.reply_text(f"Failed to unban user: {e}")
-
-
-async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message.reply_to_message:
-        await update.message.reply_text(
-            "Please reply to the user you want to mute."
-        )
-        return
-    chat_id = update.effective_chat.id
-    user_to_mute = update.message.reply_to_message.from_user.id
-    try:
-        permissions = ChatPermissions(can_send_messages=False)
-        await context.bot.restrict_chat_member(
-            chat_id, user_to_mute, permissions=permissions
-        )
-        await update.message.reply_text(
-            f"User {update.message.reply_to_message.from_user.first_name} has been muted. 🔇"
-        )
-    except Exception as e:
-        await update.message.reply_text(f"Failed to mute user: {e}")
-
-
-async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message.reply_to_message:
-        await update.message.reply_text(
-            "Please reply to the user you want to unmute."
-        )
-        return
-    chat_id = update.effective_chat.id
-    user_to_unmute = update.message.reply_to_message.from_user.id
-    try:
-        permissions = ChatPermissions(
-            can_send_messages=True,
-            can_send_media_messages=True,
-            can_send_polls=True,
-            can_send_other_messages=True,
-            can_add_web_page_previews=True,
-        )
-        await context.bot.restrict_chat_member(
-            chat_id, user_to_unmute, permissions=permissions
-        )
-        await update.message.reply_text(
-            f"User {update.message.reply_to_message.from_user.first_name} has been unmuted. 🔊"
-        )
-    except Exception as e:
-        await update.message.reply_text(f"Failed to unmute user: {e}")
-
-
-async def pin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message.reply_to_message:
-        await update.message.reply_text(
-            "Please reply to the message you want to pin."
-        )
-        return
-    try:
-        await context.bot.pin_chat_message(
-            chat_id=update.effective_chat.id,
-            message_id=update.message.reply_to_message.message_id,
-        )
-        await update.message.reply_text("Message pinned! 📌")
-    except Exception as e:
-        await update.message.reply_text(f"Failed to pin message: {e}")
-
-
-async def unpin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        await context.bot.unpin_chat_message(chat_id=update.effective_chat.id)
-        await update.message.reply_text("Latest pinned message unpinned! 🔓")
-    except Exception as e:
-        await update.message.reply_text(f"Failed to unpin message: {e}")
-
-
-# ==========================================
-# 4. HIGH IMPACT NEWS SYSTEM
-# ==========================================
-def fetch_high_impact_news():
-    try:
-        response = requests.get(
-            "https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=10
-        )
-        if response.status_code == 200:
-            data = response.json()
-            return [item for item in data if item.get("impact") == "High"]
-    except Exception as e:
-        logger.error(f"Error fetching economic calendar: {e}")
-    return []
-
-
-async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    high_news = fetch_high_impact_news()
-    if not high_news:
-        await update.message.reply_text(
-            "No high impact news found for this week."
-        )
-        return
-
-    next_7 = high_news[:7]
-    msg = "📊 **Next High Impact Economic News:**\n\n"
-    for item in next_7:
-        msg += f"• **{item.get('date')}** | {item.get('country')} - {item.get('title')}\n"
-
-    await update.message.reply_text(msg, parse_mode="Markdown")
-
-
-async def autonews_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_chat.id
-    if chat_id in ACTIVE_CHATS:
-        ACTIVE_CHATS.remove(chat_id)
-        await update.message.reply_text(
-            "Auto-News alerts have been toggled OFF 🔴 for this chat."
-        )
-    else:
-        ACTIVE_CHATS.add(chat_id)
-        await update.message.reply_text(
-            "Auto-News alerts have been toggled ON 🟢 for this chat."
-        )
-
-
-async def check_news(context: ContextTypes.DEFAULT_TYPE):
-    if not ACTIVE_CHATS:
-        return
-
-    high_news = fetch_high_impact_news()
-    now = datetime.now(timezone.utc)
-
-    for item in high_news:
-        news_id = f"{item.get('date')}_{item.get('title')}"
-        if news_id in LAST_SENT:
-            continue
-
-        date_str = item.get("date")
-        if not date_str:
-            continue
-
+    # 1. ANTI-LINK - only admins
+    if any(x in text for x in ["http://", "https://", "t.me/", "telegram.me", "www.", ".com", ".ng"]):
         try:
-            # Parse ISO timestamp from API
-            event_time = datetime.fromisoformat(date_str)
-            time_diff = (event_time - now).total_timedelta / 60 if hasattr((event_time - now), 'total_timedelta') else (event_time - now).total_seconds() / 60
-
-            # If event is within next 90 minutes and not in the past
-            if 0 <= time_diff <= 90:
-                mins_left = int(time_diff)
-                alert_text = f"🚨 HIGH IMPACT IN {mins_left} MIN! {item.get('country')} {item.get('title')}"
-                
-                for chat_id in ACTIVE_CHATS:
-                    try:
-                        await context.bot.send_message(chat_id=chat_id, text=alert_text)
-                    except Exception as e:
-                        logger.error(f"Failed to send autonews to chat {chat_id}: {e}")
+            admins = await context.bot.get_chat_administrators(chat_id)
+            admin_ids = [a.user.id for a in admins]
+            if user_id not in admin_ids:
+                await update.message.delete()
+                warn = await context.bot.send_message(chat_id, f"⚠️ @{update.effective_user.username or update.effective_user.firstf"Failed to send autonews to chat {chat_id}: {e}")
                 
                 LAST_SENT.add(news_id)
         except Exception as e:

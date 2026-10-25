@@ -51,8 +51,16 @@ async def ruleset_c(u,c):
 async def testwelcome_c(u,c):
     await u.message.reply_text("TEST WELCOME OK")
 async def testnews_c(u,c):
-    await u.message.reply_text("TEST NEWS: USD HIGH in 12 mins")
-
+    msg = (
+        f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n"
+        f"💱 Currency: USD\n"
+        f"📰 News: Non-Farm Payrolls (TEST)\n"
+        f"⏰ Time: 07:30 PM WAT (in 12 mins)\n"
+        f"🔥 Impact: HIGH\n\n"
+        f"⚠️ Traders, manage your risk!\n"
+        f"Close or reduce your USD trades."
+    )
+    await c.bot.send_message(chat_id=int(GROUP) if GROUP else u.effective_chat.id, text=msg)
 # FIXED WELCOME - NO SYNTAX ERROR + TAG + YOUR TEMPLATE
 async def welcome(u,c):
     for m in u.message.new_chat_members:

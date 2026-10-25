@@ -67,18 +67,44 @@ def get_news():
     except:
         return []
 
+# ===== WELCOME - FIXED TO SHOW TO ALL MEMBERS =====
 async def welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        members = update.message.new_chat_members
-        if not members:
+        # Get new members
+        new_members = update.message.new_chat_members
+        if not new_members:
             return
-        for m in members:
-            if m.is_bot:
+        
+        for member in new_members:
+            # Skip if na bot join
+            if member.is_bot:
                 continue
-            await update.message.reply_text(f'🎉 Welcome "{m.first_name}" to EMMAKELLYFX Trading Community!\n\n📋 Community Rules:\n * Be respectful to all members\n * No spam or advertising\n * No pornography or NSFW content\n * No scams or fake signals\n * Use English or Nigerian Pidgin\n\n💡 Trading Etiquette:\n• Share knowledge and help others\n• Discuss markets responsibly\n• Manage your risk\n\nEnjoy your stay! 🎉')
-            print(f"Welcomed {m.first_name}")
+            
+            welcome_text = f"""🎉 Welcome "{member.first_name}" to EMMAKELLYFX Trading Community!
+
+📋 Community Rules:
+ * Be respectful to all members
+ * No spam or advertising
+ * No pornography or NSFW content
+ * No scams or fake signals
+ * Use English or Nigerian Pidgin
+
+💡 Trading Etiquette:
+• Share knowledge and help others
+• Discuss markets responsibly
+• Manage your risk
+
+Enjoy your stay! 🎉"""
+
+            # Send to GROUP so ALL members see am
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=welcome_text
+            )
+            print(f"Welcomed {member.first_name} to group")
     except Exception as e:
         print(f"Welcome error: {e}")
+
 async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
         return
@@ -99,14 +125,29 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def testnews(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg1 = format_before_alert("USD", "Non-Farm Payrolls (TEST)", "08:30 AM", 15)
     msg2 = format_after_report("USD", "Non-Farm Payrolls (TEST)", "210K", "180K", "190K", "08:30 AM")
-    await update.message.reply_text("Testing BEFORE alert...")
-    await update.message.reply_text(msg1)
+    await context.bot.send_message(chat_id=update.effective_chat.id, text="Testing BEFORE alert...")
+    await context.bot.send_message(chat_id=update.effective_chat.id, text=msg1)
     await asyncio.sleep(1)
-    await update.message.reply_text("Testing AFTER report...")
-    await update.message.reply_text(msg2)
+    await context.bot.send_message(chat_id=update.effective_chat.id, text="Testing AFTER report...")
+    await context.bot.send_message(chat_id=update.effective_chat.id, text=msg2)
 
 async def testwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(f'🎉 Welcome "Test User" to EMMAKELLYFX Trading Community!\n📋 Community Rules:\n * Be respectful to all members\n * No spam or advertising\n * No pornography or NSFW content\n * No scams or fake signals\n * Use English or Nigerian Pidgin\n💡 Trading Etiquette:\n• Share knowledge and help others\n• Discuss markets responsibly\n• Manage your risk\nEnjoy your stay! 🎉')
+    welcome_text = f"""🎉 Welcome "Test User" to EMMAKELLYFX Trading Community!
+
+📋 Community Rules:
+ * Be respectful to all members
+ * No spam or advertising
+ * No pornography or NSFW content
+ * No scams or fake signals
+ * Use English or Nigerian Pidgin
+
+💡 Trading Etiquette:
+• Share knowledge and help others
+• Discuss markets responsibly
+• Manage your risk
+
+Enjoy your stay! 🎉"""
+    await context.bot.send_message(chat_id=update.effective_chat.id, text=welcome_text)
 
 # ===== AUTO CHECKERS =====
 async def before_checker(context: ContextTypes.DEFAULT_TYPE):
@@ -169,11 +210,12 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("testnews", testnews))
     app.add_handler(CommandHandler("testwelcome", testwelcome))
+    # This line make sure ALL members see welcome
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check))
     app.job_queue.run_repeating(before_checker, interval=60, first=10)
     app.job_queue.run_repeating(after_checker, interval=60, first=30)
-    print("EMMAKELLYFX Bot starting...")
+    print("EMMAKELLYFX Bot starting... Welcome visible to ALL")
     app.run_polling()
 
 if __name__ == "__main__":

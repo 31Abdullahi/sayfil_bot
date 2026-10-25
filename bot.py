@@ -52,13 +52,13 @@ async def unban_c(u,c):
     if is_owner(u.effective_user.id) and c.args: await c.bot.unban_chat_member(u.effective_chat.id, int(c.args[0]))
 async def ruleset_c(u,c):
     if is_owner(u.effective_user.id) and c.args: open("rules.txt","w").write(" ".join(c.args)); await u.message.reply_text("Rules updated")
-async def antispam_c(u,c): await u.message.reply_text("Antispam ON - links deleted")
+async def antispam_c(u,c): await u.message.reply_text("Antispam ON")
 async def settings_c(u,c): await u.message.reply_text("Settings OK")
 async def timezone_c(u,c): await u.message.reply_text("WAT")
 async def modlogs_c(u,c): await u.message.reply_text("Logs OK")
 async def newsreminder_c(u,c): await u.message.reply_text("News ON")
 async def testwelcome_c(u,c): await u.message.reply_text(f"TEST WELCOME\n{rules()}")
-async def testnews_c(u,c): await u.message.reply_text("TEST NEWS: USD in 12 mins HIGH")
+async def testnews_c(u,c): await u.message.reply_text("TEST NEWS: USD HIGH in 12 mins")
 async def welcome(u,c):
     for m in u.message.new_chat_members:
         if not m.is_bot: await c.bot.send_message(chat_id=u.effective_chat.id, text=f"Welcome {m.first_name}!\n{rules()}")
@@ -68,6 +68,25 @@ async def dellink(u,c):
             try: await u.message.delete()
             except: pass
 
+# NEWS FUNCTION - 10-15 mins before HIGH news
+async def check_news(c):
+    if not GROUP: return
+    try:
+        data=requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json",timeout=10).json()
+        now=datetime.now(timezone.utc)
+        for i in data:
+            if i.get("impact")!="High": continue
+            try: et=datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
+            except: continue
+            diff=(et-now).total_seconds()/60
+            if 10 <= diff <= 16:
+                await c.bot.send_message(chat_id=int(GROUP), text=f"NEWS ALERT\n{i.get('country')} - {i.get('title')}\nIn {int(diff)} mins - {et.astimezone(WAT).strftime('%I:%M %p WAT')}\nImpact: HIGH")
+    except: pass
+
+async def friday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Jummah Mubarak!")
+async def sunday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Happy Sunday!")
+async def monday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Happy New Week!")
+
 def main():
     try: requests.get(f"https://api.telegram.org/bot{TOKEN}/deleteWebhook?drop_pending_updates=True",timeout=5)
     except: pass
@@ -76,6 +95,10 @@ def main():
         app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, dellink))
+    app.job_queue.run_repeating(check_news, interval=60, first=10)
+    app.job_queue.run_daily(friday_c, time=time(7,0), days=(4,))
+    app.job_queue.run_daily(sunday_c, time=time(7,0), days=(6,))
+    app.job_queue.run_daily(monday_c, time=time(5,0), days=(0,))
     print("BOT READY"); app.run_polling()
 
 if __name__=="__main__": main()

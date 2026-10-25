@@ -68,9 +68,17 @@ def get_news():
         return []
 
 async def welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    for m in update.message.new_chat_members:
-        await update.message.reply_text(f'🎉 Welcome "{m.first_name}" to EMMAKELLYFX Trading Community!\n📋 Community Rules:\n * Be respectful to all members\n * No spam or advertising\n * No pornography or NSFW content\n * No scams or fake signals\n * Use English or Nigerian Pidgin\n💡 Trading Etiquette:\n• Share knowledge and help others\n• Discuss markets responsibly\n• Manage your risk\nEnjoy your stay! 🎉')
-
+    try:
+        members = update.message.new_chat_members
+        if not members:
+            return
+        for m in members:
+            if m.is_bot:
+                continue
+            await update.message.reply_text(f'🎉 Welcome "{m.first_name}" to EMMAKELLYFX Trading Community!\n\n📋 Community Rules:\n * Be respectful to all members\n * No spam or advertising\n * No pornography or NSFW content\n * No scams or fake signals\n * Use English or Nigerian Pidgin\n\n💡 Trading Etiquette:\n• Share knowledge and help others\n• Discuss markets responsibly\n• Manage your risk\n\nEnjoy your stay! 🎉')
+            print(f"Welcomed {m.first_name}")
+    except Exception as e:
+        print(f"Welcome error: {e}")
 async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
         return

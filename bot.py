@@ -173,7 +173,7 @@ async def sunday_greeting(c):
         "💹 Happy New Week Traders! 💹\n\n"
         "Wishing you profitability this week! 📈\n"
         "May all your setups hit TP this week! 🟢\n\n"
-        "EMMAKELLY ACADEMY"
+        "EMMAKELLYFX ACADEMY"
     )
     await c.bot.send_message(chat_id=int(GROUP), text=msg)
 
@@ -182,7 +182,7 @@ async def friday_greeting(c):
         "🎉 Happy Weekend Traders! 🎉\n\n"
         "Wishing you profitability! Well done for the week!\n"
         "Rest, review your trades and prepare for next week! 💪\n\n"
-        "EMMAKELLY ACADEMY"
+        "EMMAKELLYFX ACADEMY"
     )
     await c.bot.send_message(chat_id=int(GROUP), text=msg)
 
@@ -194,7 +194,7 @@ async def new_month_greeting(c):
         f"Wishing you profitability this month! 📈💰\n"
         f"New month, new profits, new testimonies!\n\n"
         f"Welcome to your month of Green Pips! 🟢\n\n"
-        f"EMMAKELLY ACADEMY"
+        f"EMMAKELLYFX ACADEMY"
     )
     await c.bot.send_message(chat_id=int(GROUP), text=msg)
 

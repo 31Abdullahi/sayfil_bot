@@ -61,7 +61,30 @@ async def testwelcome_c(u,c): await u.message.reply_text(f"TEST WELCOME\n{rules(
 async def testnews_c(u,c): await u.message.reply_text("TEST NEWS: USD HIGH in 12 mins")
 async def welcome(u,c):
     for m in u.message.new_chat_members:
-        if not m.is_bot: await c.bot.send_message(chat_id=u.effective_chat.id, text=f"Welcome {m.first_name}!\n{rules()}")
+        if m.is_bot: continue
+        if m.username:
+            tag = f"@{m.username}"
+        else:
+            tag = f"<a href='tg://user?id={m.id}'>{m.first_name}</a>"
+        
+        text = f"""Welcome {tag} to our Trading Community! 
+
+📚 Getting Started:
+
+📋 Community Rules:
+* Be respectful to all members
+* No spam or advertising
+* No pornography or NSFW content
+* No scams or fake signals
+* Use English or Nigerian Pidgin
+
+💡 Trading Etiquette:
+* Share knowledge and help others
+* Discuss markets responsibly
+* Manage your risk
+
+Enjoy your stay! 🎉"""
+        await c.bot.send_message(chat_id=u.effective_chat.id, text=text, parse_mode="HTML")
 async def dellink(u,c):
     if u.message and u.message.text and ("http" in u.message.text.lower() or "t.me" in u.message.text.lower() or "www." in u.message.text.lower()):
         if not is_owner(u.effective_user.id):
@@ -84,8 +107,12 @@ async def check_news(c):
     except: pass
 
 async def friday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Jummah Mubarak!")
-async def sunday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Happy Sunday!")
-async def monday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Happy New Week!")
+async def sunday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="Happy Sunday! wishing you profitable weeks ahead")
+async def monday_c(c): await c.bot.send_message(chat_id=int(GROUP), text="📈 Happy New Week, Traders! 🚀
+Wishing everyone a week full of good setups and great opportunities.
+Stay disciplined, patient, and focused on your trading plan.
+Manage your risk and let the market come to you. 🎯
+Wishing us all a successful and profitable week! 💚")
 
 def main():
     try: requests.get(f"https://api.telegram.org/bot{TOKEN}/deleteWebhook?drop_pending_updates=True",timeout=5)

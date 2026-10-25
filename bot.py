@@ -122,11 +122,16 @@ async def testnews_c(u,c):
         "💱 Currency: USD\n"
         "📰 News: Non-Farm Payrolls (TEST)\n"
         "⏰ Time: 07:30 PM WAT (in 12 mins)\n"
-        "🔥 Impact: HIGH\n\n"
+        "🔥 Impact: HIGH\n"
+        "📊 Forecast: 180K | Previous: 175K\n\n"
         "⚠️ Traders, manage your risk!\n"
         "Close or reduce your USD trades."
     )
-    await c.bot.send_message(chat_id=int(GROUP) if GROUP else u.effective_chat.id, text=msg)
+    try:
+        chat_id = int(GROUP) if GROUP else u.effective_chat.id
+        await c.bot.send_message(chat_id=chat_id, text=msg)
+    except Exception as e:
+        await u.message.reply_text(msg + f"\n\n⚠️ GROUP_ID error: {e}")
 
 # ===================== ANTI-LINK + NEWS + GREETINGS =====================
 async def dellink(u,c):
@@ -147,17 +152,21 @@ async def check_news(c):
             diff = (et-now).total_seconds()/60
             if 10 <= diff <= 16:
                 wt = et.astimezone(WAT).strftime('%I:%M %p WAT')
+                forecast = i.get('forecast') or 'N/A'
+                previous = i.get('previous') or 'N/A'
                 msg = (
                     f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n"
                     f"💱 Currency: {i.get('country')}\n"
                     f"📰 News: {i.get('title')}\n"
                     f"⏰ Time: {wt} (in {int(diff)} mins)\n"
-                    f"🔥 Impact: HIGH\n\n"
+                    f"🔥 Impact: HIGH\n"
+                    f"📊 Forecast: {forecast} | Previous: {previous}\n\n"
                     f"⚠️ Traders, manage your risk!\n"
                     f"Close or reduce your {i.get('country')} trades."
                 )
                 await c.bot.send_message(chat_id=int(GROUP), text=msg)
-    except: pass
+    except Exception as e:
+        print(f"News error: {e}")
 
 async def sunday_greeting(c):
     msg = (
@@ -210,11 +219,10 @@ def main():
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, dellink))
     
-    # Jobs
     app.job_queue.run_repeating(check_news, interval=60, first=10)
-    app.job_queue.run_daily(sunday_greeting, time=time(19,0), days=(6,)) # Sunday 8PM WAT = 7PM UTC
-    app.job_queue.run_daily(friday_greeting, time=time(19,0), days=(4,)) # Friday 8PM WAT
-    app.job_queue.run_daily(new_month_greeting, time=time(7,0)) # 8AM WAT every day, checks if day 1
+    app.job_queue.run_daily(sunday_greeting, time=time(19,0), days=(6,))
+    app.job_queue.run_daily(friday_greeting, time=time(19,0), days=(4,))
+    app.job_queue.run_daily(new_month_greeting, time=time(7,0))
     
     print("BOT READY")
     app.run_polling()

@@ -91,11 +91,23 @@ async def check_news(c):
         now=datetime.now(timezone.utc)
         for i in data:
             if i.get("impact")!="High": continue
-            try: et=datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
-            except: continue
+            try: 
+                et=datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
+            except: 
+                continue
             diff=(et-now).total_seconds()/60
             if 10 <= diff <= 16:
-                await c.bot.send_message(chat_id=int(GROUP), text=f"NEWS ALERT {i.get('country')} {i.get('title')} in {int(diff)} mins")
+                wat_time = et.astimezone(WAT).strftime('%I:%M %p WAT')
+                msg = (
+                    f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n"
+                    f"💱 Currency: {i.get('country')}\n"
+                    f"📰 News: {i.get('title')}\n"
+                    f"⏰ Time: {wat_time} (in {int(diff)} mins)\n"
+                    f"🔥 Impact: HIGH\n\n"
+                    f"⚠️ Traders, manage your risk!\n"
+                    f"Close or reduce your {i.get('country')} trades."
+                )
+                await c.bot.send_message(chat_id=int(GROUP), text=msg)
     except: pass
 
 def main():

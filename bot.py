@@ -25,7 +25,7 @@ def is_owner(uid): return uid == OWNER
 def load(f): return json.load(open(f)) if os.path.exists(f) else {}
 def save(f,d): json.dump(d, open(f,"w"))
 
-# --- TRACK NEWS TO AVOID SPAM ---
+# --- TRACK NEWS TO AVOID DOUBLE ALERT ---
 alerted_before = set()
 alerted_after = set()
 
@@ -144,7 +144,7 @@ async def testnews_c(u,c):
         await asyncio.sleep(2)
         await c.bot.send_message(chat_id=chat_id, text=after)
     except Exception as e:
-        await u.message.reply_text(f"{before}\n\n⚠️ GROUP_ID error: {e}")
+        await u.message.reply_text(f"TEST OK but GROUP_ID error: {e}\n\nMake sure GROUP_ID is -100... full id")
 
 # ===================== ANTI-LINK =====================
 async def dellink(u,c):
@@ -153,22 +153,23 @@ async def dellink(u,c):
             try: await u.message.delete()
             except: pass
 
-# ===================== NEWS CODE REWRITTEN =====================
-# 10 MINS BEFORE + RESULT 2 MINS AFTER
-
+# ===================== NEWS - FIXED TO RECEIVE ALERT =====================
 async def check_news_before(c):
-    if not GROUP: return
+    if not GROUP: 
+        print("No GROUP_ID!")
+        return
     try:
-        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=10).json()
+        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=15).json()
         now = datetime.now(timezone.utc)
         for i in data:
             if i.get("impact") != "High": continue
-            try: et = datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
+            if i.get("time") in ["All Day", "", None]: continue
+            try:
+                et = datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
             except: continue
             diff = (et-now).total_seconds()/60
             key = f"{i.get('date')}{i.get('time')}{i.get('title')}"
-            # 10 MINS WINDOW: 8-12 mins
-            if 8 <= diff <= 12 and key not in alerted_before:
+            if 9 <= diff <= 15 and key not in alerted_before:
                 alerted_before.add(key)
                 wt = et.astimezone(WAT).strftime('%I:%M %p WAT')
                 forecast = i.get('forecast') or 'N/A'
@@ -183,6 +184,7 @@ async def check_news_before(c):
                     f"⚠️ Traders, manage your risk!\n"
                     f"Close or reduce your {i.get('country')} trades."
                 )
+                print(f"ALERT SENDING: {i.get('title')}")
                 await c.bot.send_message(chat_id=int(GROUP), text=msg)
     except Exception as e:
         print(f"Before error: {e}")
@@ -190,17 +192,18 @@ async def check_news_before(c):
 async def check_news_after(c):
     if not GROUP: return
     try:
-        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=10).json()
+        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=15).json()
         now = datetime.now(timezone.utc)
         for i in data:
             if i.get("impact") != "High": continue
             if not i.get("actual"): continue
-            try: et = datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
+            if i.get("time") in ["All Day", "", None]: continue
+            try:
+                et = datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
             except: continue
             diff = (now-et).total_seconds()/60
             key = f"{i.get('date')}{i.get('time')}{i.get('title')}_after"
-            # 2 MINS AFTER WINDOW: 1-5 mins
-            if 1 <= diff <= 5 and key not in alerted_after:
+            if 0 <= diff <= 10 and key not in alerted_after:
                 alerted_after.add(key)
                 actual = i.get('actual') or 'N/A'
                 forecast = i.get('forecast') or 'N/A'
@@ -218,34 +221,15 @@ async def check_news_after(c):
         print(f"After error: {e}")
 
 async def sunday_greeting(c):
-    msg = (
-        "💹 Happy New Week Traders! 💹\n\n"
-        "Wishing you profitability this week! 📈\n"
-        "May all your setups hit TP this week! 🟢\n\n"
-        "EMMAKELLYFX ACADEMY"
-    )
-    await c.bot.send_message(chat_id=int(GROUP), text=msg)
+    await c.bot.send_message(chat_id=int(GROUP), text="💹 Happy New Week Traders! 💹\n\nWishing you profitability this week! 📈\nMay all your setups hit TP this week! 🟢\n\nEMMAKELLYFX ACADEMY")
 
 async def friday_greeting(c):
-    msg = (
-        "🎉 Happy Weekend Traders! 🎉\n\n"
-        "Wishing you profitability! Well done for the week!\n"
-        "Rest, review your trades and prepare for next week! 💪\n\n"
-        "EMMAKELLYFX ACADEMY"
-    )
-    await c.bot.send_message(chat_id=int(GROUP), text=msg)
+    await c.bot.send_message(chat_id=int(GROUP), text="🎉 Happy Weekend Traders! 🎉\n\nWishing you profitability! Well done for the week!\nRest, review your trades and prepare for next week! 💪\n\nEMMAKELLYFX ACADEMY")
 
 async def new_month_greeting(c):
     if datetime.now(WAT).day != 1: return
     month_name = datetime.now(WAT).strftime('%B')
-    msg = (
-        f"🗓️ Happy New Month - {month_name}! 🗓️\n\n"
-        f"Wishing you profitability this month! 📈💰\n"
-        f"New month, new profits, new testimonies!\n\n"
-        f"Welcome to your month of Green Pips! 🟢\n\n"
-        f"EMMAKELLYFX ACADEMY"
-    )
-    await c.bot.send_message(chat_id=int(GROUP), text=msg)
+    await c.bot.send_message(chat_id=int(GROUP), text=f"🗓️ Happy New Month - {month_name}! 🗓️\n\nWishing you profitability this month! 📈💰\nWelcome to your month of Green Pips! 🟢\n\nEMMAKELLYFX ACADEMY")
 
 # ===================== START =====================
 def main():
@@ -268,13 +252,13 @@ def main():
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, dellink))
     
-    app.job_queue.run_repeating(check_news_before, interval=60, first=10)
-    app.job_queue.run_repeating(check_news_after, interval=60, first=30)
+    app.job_queue.run_repeating(check_news_before, interval=30, first=10)
+    app.job_queue.run_repeating(check_news_after, interval=30, first=30)
     app.job_queue.run_daily(sunday_greeting, time=time(19,0), days=(6,))
     app.job_queue.run_daily(friday_greeting, time=time(19,0), days=(4,))
     app.job_queue.run_daily(new_month_greeting, time=time(7,0))
     
-    print("BOT READY")
+    print("BOT READY - GROUP_ID:", GROUP)
     app.run_polling()
 
 if __name__ == "__main__": main()

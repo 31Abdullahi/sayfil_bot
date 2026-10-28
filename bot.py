@@ -26,32 +26,53 @@ alerted_before = set()
 alerted_after = set()
 
 def fetch_news():
-    headers = {"User-Agent": "Mozilla/5.0"}
-    urls = [
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json"
+    }
+    
+    # Try direct + 4 different proxies
+    attempts = [
         "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-        "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json",
         "https://api.allorigins.win/raw?url=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-        "https://api.codetabs.com/v1/proxy?quest=https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        "https://corsproxy.io/?https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        "https://api.codetabs.com/v1/proxy?quest=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        "https://thingproxy.freeboard.name/fetch/https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     ]
-    for url in urls:
+    
+    for url in attempts:
         try:
-            print(f"Trying {url}")
+            print(f"TRYING: {url}")
             r = requests.get(url, headers=headers, timeout=20)
-            text = r.text.strip()
-            if "allorigins" in url and text.startswith("{"):
+            txt = r.text.strip()
+            print(f"Status {r.status_code} Len {len(txt)} Start: {txt[:80]}")
+            
+            # Handle wrapped JSON
+            if txt.startswith("{") and '"contents"' in txt:
                 try:
-                    j = r.json()
-                    c = j.get("contents", "")
-                    if c.strip().startswith("["):
-                        return json.loads(c)
-                except:
+                    j = json.loads(txt)
+                    inner = j.get("contents", "")
+                    if inner.strip().startswith("["):
+                        data = json.loads(inner)
+                        print(f"SUCCESS via wrapper {url}")
+                        return data
+                except Exception as e:
+                    print(f"Wrapper parse fail: {e}")
                     continue
-            if r.status_code == 200 and text.startswith("["):
-                return r.json()
+            
+            if txt.startswith("["):
+                data = json.loads(txt)
+                print(f"SUCCESS via {url}")
+                return data
+                
         except Exception as e:
-            print(f"Fetch error {url}: {e}")
+            print(f"FAILED {url}: {e}")
             continue
+    
+    print("ALL FETCHES FAILED")
     return []
+
+# --- REST OF YOUR CODE SAME AS BEFORE ---
 
 async def help_c(u,c): await u.message.reply_text("EMMAKELLY ACADEMY BOT\n\n/commands\n/rules\n/setups")
 async def commands_c(u,c):
@@ -72,37 +93,29 @@ async def announce_c(u,c):
 async def pin_c(u,c):
     if is_owner(u.effective_user.id) and u.message.reply_to_message:
         await c.bot.pin_chat_message(u.effective_chat.id, u.message.reply_to_message.message_id)
-
 async def warn_c(u,c):
     if is_owner(u.effective_user.id) and u.message.reply_to_message:
         w=load("warns.json"); k=str(u.message.reply_to_message.from_user.id); w[k]=w.get(k,0)+1; save("warns.json",w)
         await u.message.reply_text(f"Warned {w[k]}")
-
 async def mute_c(u,c):
     if is_owner(u.effective_user.id) and u.message.reply_to_message:
         await c.bot.restrict_chat_member(u.effective_chat.id, u.message.reply_to_message.from_user.id, ChatPermissions(can_send_messages=False))
-
 async def unmute_c(u,c):
     if is_owner(u.effective_user.id) and u.message.reply_to_message:
         p=ChatPermissions(can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True, can_add_web_page_previews=True)
         await c.bot.restrict_chat_member(u.effective_chat.id, u.message.reply_to_message.from_user.id, permissions=p)
-
 async def ban_c(u,c):
     if is_owner(u.effective_user.id) and u.message.reply_to_message:
         await c.bot.ban_chat_member(u.effective_chat.id, u.message.reply_to_message.from_user.id)
-
 async def unban_c(u,c):
     if is_owner(u.effective_user.id) and c.args:
         await c.bot.unban_chat_member(u.effective_chat.id, int(c.args[0]))
-
 async def welcome(u,c):
     for m in u.message.new_chat_members:
         if m.is_bot: continue
         tag = f"@{m.username}" if m.username else f"<a href='tg://user?id={m.id}'>{m.first_name}</a>"
         await c.bot.send_message(chat_id=u.effective_chat.id, text=f"Welcome {tag} to our Trading Community!\n\n📋 Rules: Be respectful, No spam\n💡 Manage risk\nEnjoy! 🎉", parse_mode="HTML")
-
 async def testwelcome_c(u,c): await u.message.reply_text("Testing welcome"); await welcome(u,c)
-
 async def testnews_c(u,c):
     try:
         chat_id = int(GROUP) if GROUP else u.effective_chat.id
@@ -111,18 +124,28 @@ async def testnews_c(u,c):
         await c.bot.send_message(chat_id=chat_id, text="📢 NEWS RESULT OUT (TEST) 📢\n\n💱 USD\n📰 Non-Farm Payrolls\n📊 Actual: 200K")
     except Exception as e:
         await u.message.reply_text(f"GROUP_ID error: {e}")
-
 async def checkapi_c(u,c):
     try:
         data = fetch_news()
         now = datetime.now(timezone.utc)
         if not data:
-            await u.message.reply_text(f"API Empty! Time: {now} GROUP:{GROUP}"); return
+            await u.message.reply_text(f"API Empty! All 5 proxies failed.\nTime: {now}\nGROUP:{GROUP}\nCheck Render logs for details")
+            return
         today = now.strftime("%m-%d-%Y")
-        msg = f"API OK: {len(data)} events\nToday {today} High:\n\n"
+        msg = f"✅ API OK: {len(data)} events\nToday {today} High:\n\n"
+        found = 0
         for i in data:
             if i.get("impact") == "High" and i.get("date") == today:
                 msg += f"{i.get('time')} - {i.get('country')} {i.get('title')}\n"
+                found += 1
+        if found == 0:
+            msg += "No High today. Upcoming High:\n"
+            c = 0
+            for i in data:
+                if i.get("impact") == "High":
+                    msg += f"{i.get('date')} {i.get('time')} {i.get('country')} {i.get('title')}\n"
+                    c+=1
+                    if c>10: break
         msg += f"\nGROUP_ID: {GROUP}"
         await u.message.reply_text(msg[:4000])
     except Exception as e:

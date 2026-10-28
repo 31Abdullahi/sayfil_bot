@@ -1,10 +1,9 @@
 import os, json, requests, asyncio, threading
 from datetime import datetime, timezone, timedelta, time
-from telegram import Update, ChatPermissions
+from telegram import ChatPermissions
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
-# --- FIX FOR RENDER ---
 try: asyncio.get_event_loop()
 except: asyncio.set_event_loop(asyncio.new_event_loop())
 
@@ -25,6 +24,24 @@ def save(f,d): json.dump(d, open(f,"w"))
 
 alerted_before = set()
 alerted_after = set()
+
+# --- FIXED FETCH WITH USER-AGENT ---
+def fetch_news():
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    urls = [
+        "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json"
+    ]
+    for url in urls:
+        try:
+            r = requests.get(url, headers=headers, timeout=15)
+            if r.status_code == 200 and r.text.strip().startswith("["):
+                return r.json()
+            print(f"Fetch {url} returned: {r.text[:200]}")
+        except Exception as e:
+            print(f"Fetch error {url}: {e}")
+            continue
+    return []
 
 async def help_c(u,c):
     await u.message.reply_text("EMMAKELLY ACADEMY BOT\n\n/commands - see all commands\n/rules - community rules\n/setups - last setups")
@@ -84,7 +101,7 @@ async def welcome(u,c):
         await c.bot.send_message(chat_id=u.effective_chat.id, text=text, parse_mode="HTML")
 
 async def testwelcome_c(u,c):
-    await u.message.reply_text("Testing welcome - add a new member to see tag")
+    await u.message.reply_text("Testing welcome")
     await welcome(u,c)
 
 async def testnews_c(u,c):
@@ -96,26 +113,29 @@ async def testnews_c(u,c):
         await asyncio.sleep(2)
         await c.bot.send_message(chat_id=chat_id, text=after)
     except Exception as e:
-        await u.message.reply_text(f"TEST OK but GROUP_ID error: {e}\nMake sure GROUP_ID is full -100...")
+        await u.message.reply_text(f"GROUP_ID error: {e}\nMake sure GROUP_ID is full -100...")
 
 async def checkapi_c(u,c):
     try:
-        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=15).json()
+        data = fetch_news()
         now = datetime.now(timezone.utc)
         today = now.strftime("%m-%d-%Y")
-        msg = f"API Check: {len(data)} events total\nToday {today} High Impact:\n\n"
+        if not data:
+            await u.message.reply_text(f"API Empty! Both links failed.\nTime now UTC: {now}\nGROUP_ID: {GROUP}")
+            return
+        msg = f"API OK: {len(data)} events\nToday {today} High Impact:\n\n"
         count = 0
         for i in data:
             if i.get("impact") == "High" and i.get("date") == today:
                 count += 1
                 msg += f"{i.get('time')} - {i.get('country')} {i.get('title')}\n"
         if count == 0:
-            msg += "No High news today in API!\nTop 10 High this week:\n"
+            msg += "No High today. Next High this week:\n"
             for i in data:
                 if i.get("impact") == "High":
                     msg += f"{i.get('date')} {i.get('time')} {i.get('country')} {i.get('title')}\n"
                     if len(msg) > 3000: break
-        msg += f"\nGROUP_ID: {GROUP}\nNow UTC: {now.strftime('%H:%M')}"
+        msg += f"\nGROUP_ID: {GROUP}"
         await u.message.reply_text(msg[:4000])
     except Exception as e:
         await u.message.reply_text(f"API Error: {e}")
@@ -129,7 +149,8 @@ async def dellink(u,c):
 async def check_news_before(c):
     if not GROUP: return
     try:
-        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=15).json()
+        data = fetch_news()
+        if not data: return
         now = datetime.now(timezone.utc)
         for i in data:
             if i.get("impact") != "High": continue
@@ -142,7 +163,7 @@ async def check_news_before(c):
             if 9 <= diff <= 15 and key not in alerted_before:
                 alerted_before.add(key)
                 wt = et.astimezone(WAT).strftime('%I:%M %p WAT')
-                msg = f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n💱 Currency: {i.get('country')}\n📰 News: {i.get('title')}\n⏰ Time: {wt} (in {int(diff)} mins)\n🔥 Impact: HIGH\n📊 Forecast: {i.get('forecast') or 'N/A'} | Previous: {i.get('previous') or 'N/A'}\n\n⚠️ Traders, manage your risk!\nClose or reduce your {i.get('country')} trades."
+                msg = f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n💱 Currency: {i.get('country')}\n📰 News: {i.get('title')}\n⏰ Time: {wt} (in {int(diff)} mins)\n🔥 Impact: HIGH\n📊 Forecast: {i.get('forecast') or 'N/A'} | Previous: {i.get('previous') or 'N/A'}\n\n⚠️ Traders, manage your risk!"
                 await c.bot.send_message(chat_id=int(GROUP), text=msg)
     except Exception as e:
         print(f"Before error: {e}")
@@ -150,7 +171,8 @@ async def check_news_before(c):
 async def check_news_after(c):
     if not GROUP: return
     try:
-        data = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=15).json()
+        data = fetch_news()
+        if not data: return
         now = datetime.now(timezone.utc)
         for i in data:
             if i.get("impact") != "High": continue

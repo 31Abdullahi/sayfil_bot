@@ -25,37 +25,39 @@ def save(f,d): json.dump(d, open(f,"w"))
 alerted_before = set()
 alerted_after = set()
 
-# --- FIXED FETCH WITH USER-AGENT ---
 def fetch_news():
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    headers = {"User-Agent": "Mozilla/5.0"}
     urls = [
         "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-        "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json"
+        "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.json",
+        "https://api.allorigins.win/raw?url=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        "https://api.codetabs.com/v1/proxy?quest=https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     ]
     for url in urls:
         try:
-            r = requests.get(url, headers=headers, timeout=15)
-            if r.status_code == 200 and r.text.strip().startswith("["):
+            print(f"Trying {url}")
+            r = requests.get(url, headers=headers, timeout=20)
+            text = r.text.strip()
+            if "allorigins" in url and text.startswith("{"):
+                try:
+                    j = r.json()
+                    c = j.get("contents", "")
+                    if c.strip().startswith("["):
+                        return json.loads(c)
+                except:
+                    continue
+            if r.status_code == 200 and text.startswith("["):
                 return r.json()
-            print(f"Fetch {url} returned: {r.text[:200]}")
         except Exception as e:
             print(f"Fetch error {url}: {e}")
             continue
     return []
 
-async def help_c(u,c):
-    await u.message.reply_text("EMMAKELLY ACADEMY BOT\n\n/commands - see all commands\n/rules - community rules\n/setups - last setups")
-
+async def help_c(u,c): await u.message.reply_text("EMMAKELLY ACADEMY BOT\n\n/commands\n/rules\n/setups")
 async def commands_c(u,c):
-    if is_owner(u.effective_user.id):
-        text = "ADMIN: /announce /pin /warn /mute /unmute /ban /unban /testwelcome /testnews /checkapi\nUSER: /help /commands /rules /setups"
-    else:
-        text = "/help /commands /rules /setups"
-    await u.message.reply_text(text)
-
-async def rules_c(u,c):
-    await u.message.reply_text("Community Rules:\n* Be respectful\n* No spam\n* No porn\n* No scams\n* Use English or Pidgin")
-
+    txt = "ADMIN: /announce /pin /warn /mute /unmute /ban /unban /testwelcome /testnews /checkapi\nUSER: /help /commands /rules /setups" if is_owner(u.effective_user.id) else "/help /commands /rules /setups"
+    await u.message.reply_text(txt)
+async def rules_c(u,c): await u.message.reply_text("Rules: Be respectful, No spam, No porn, No scams")
 async def setups_c(u,c):
     s = load("setups.json").get("list", [])
     await u.message.reply_text("No setups yet" if not s else "\n".join(s[-5:]))
@@ -97,51 +99,37 @@ async def welcome(u,c):
     for m in u.message.new_chat_members:
         if m.is_bot: continue
         tag = f"@{m.username}" if m.username else f"<a href='tg://user?id={m.id}'>{m.first_name}</a>"
-        text = f"Welcome {tag} to our Trading Community!\n\n📋 Rules: Be respectful, No spam, No porn, No scams\n💡 Share knowledge, Manage risk\nEnjoy! 🎉"
-        await c.bot.send_message(chat_id=u.effective_chat.id, text=text, parse_mode="HTML")
+        await c.bot.send_message(chat_id=u.effective_chat.id, text=f"Welcome {tag} to our Trading Community!\n\n📋 Rules: Be respectful, No spam\n💡 Manage risk\nEnjoy! 🎉", parse_mode="HTML")
 
-async def testwelcome_c(u,c):
-    await u.message.reply_text("Testing welcome")
-    await welcome(u,c)
+async def testwelcome_c(u,c): await u.message.reply_text("Testing welcome"); await welcome(u,c)
 
 async def testnews_c(u,c):
-    before = "🚨 HIGH IMPACT NEWS ALERT 🚨\n\n💱 Currency: USD\n📰 News: Non-Farm Payrolls (TEST)\n⏰ Time: 07:30 PM WAT (in 10 mins)\n🔥 Impact: HIGH\n📊 Forecast: 180K | Previous: 175K\n\n⚠️ Traders, manage your risk!"
-    after = "📢 NEWS RESULT OUT 📢\n\n💱 Currency: USD\n📰 News: Non-Farm Payrolls\n📊 Actual: 200K\n📈 Forecast: 180K | Previous: 175K\n\n💥 USD STRONG!"
     try:
         chat_id = int(GROUP) if GROUP else u.effective_chat.id
-        await c.bot.send_message(chat_id=chat_id, text=before)
+        await c.bot.send_message(chat_id=chat_id, text="🚨 HIGH IMPACT NEWS ALERT (TEST) 🚨\n\n💱 USD\n📰 Non-Farm Payrolls\n⏰ 07:30 PM WAT (in 10 mins)")
         await asyncio.sleep(2)
-        await c.bot.send_message(chat_id=chat_id, text=after)
+        await c.bot.send_message(chat_id=chat_id, text="📢 NEWS RESULT OUT (TEST) 📢\n\n💱 USD\n📰 Non-Farm Payrolls\n📊 Actual: 200K")
     except Exception as e:
-        await u.message.reply_text(f"GROUP_ID error: {e}\nMake sure GROUP_ID is full -100...")
+        await u.message.reply_text(f"GROUP_ID error: {e}")
 
 async def checkapi_c(u,c):
     try:
         data = fetch_news()
         now = datetime.now(timezone.utc)
-        today = now.strftime("%m-%d-%Y")
         if not data:
-            await u.message.reply_text(f"API Empty! Both links failed.\nTime now UTC: {now}\nGROUP_ID: {GROUP}")
-            return
-        msg = f"API OK: {len(data)} events\nToday {today} High Impact:\n\n"
-        count = 0
+            await u.message.reply_text(f"API Empty! Time: {now} GROUP:{GROUP}"); return
+        today = now.strftime("%m-%d-%Y")
+        msg = f"API OK: {len(data)} events\nToday {today} High:\n\n"
         for i in data:
             if i.get("impact") == "High" and i.get("date") == today:
-                count += 1
                 msg += f"{i.get('time')} - {i.get('country')} {i.get('title')}\n"
-        if count == 0:
-            msg += "No High today. Next High this week:\n"
-            for i in data:
-                if i.get("impact") == "High":
-                    msg += f"{i.get('date')} {i.get('time')} {i.get('country')} {i.get('title')}\n"
-                    if len(msg) > 3000: break
         msg += f"\nGROUP_ID: {GROUP}"
         await u.message.reply_text(msg[:4000])
     except Exception as e:
         await u.message.reply_text(f"API Error: {e}")
 
 async def dellink(u,c):
-    if u.message and u.message.text and ("http" in u.message.text.lower() or "t.me" in u.message.text.lower() or "www." in u.message.text.lower()):
+    if u.message and u.message.text and ("http" in u.message.text.lower() or "t.me" in u.message.text.lower()):
         if not is_owner(u.effective_user.id):
             try: await u.message.delete()
             except: pass
@@ -163,8 +151,7 @@ async def check_news_before(c):
             if 9 <= diff <= 15 and key not in alerted_before:
                 alerted_before.add(key)
                 wt = et.astimezone(WAT).strftime('%I:%M %p WAT')
-                msg = f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n💱 Currency: {i.get('country')}\n📰 News: {i.get('title')}\n⏰ Time: {wt} (in {int(diff)} mins)\n🔥 Impact: HIGH\n📊 Forecast: {i.get('forecast') or 'N/A'} | Previous: {i.get('previous') or 'N/A'}\n\n⚠️ Traders, manage your risk!"
-                await c.bot.send_message(chat_id=int(GROUP), text=msg)
+                await c.bot.send_message(chat_id=int(GROUP), text=f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n💱 {i.get('country')}\n📰 {i.get('title')}\n⏰ {wt} (in {int(diff)} mins)\nForecast: {i.get('forecast') or 'N/A'}")
     except Exception as e:
         print(f"Before error: {e}")
 
@@ -185,21 +172,15 @@ async def check_news_after(c):
             key = f"{i.get('date')}{i.get('time')}{i.get('title')}_after"
             if 0 <= diff <= 10 and key not in alerted_after:
                 alerted_after.add(key)
-                msg = f"📢 NEWS RESULT OUT 📢\n\n💱 Currency: {i.get('country')}\n📰 News: {i.get('title')}\n📊 Actual: {i.get('actual')}\n📈 Forecast: {i.get('forecast') or 'N/A'} | Previous: {i.get('previous') or 'N/A'}\n\n💥 {i.get('country')} volatility!"
-                await c.bot.send_message(chat_id=int(GROUP), text=msg)
+                await c.bot.send_message(chat_id=int(GROUP), text=f"📢 NEWS RESULT OUT 📢\n\n💱 {i.get('country')}\n📰 {i.get('title')}\n📊 Actual: {i.get('actual')} | Forecast: {i.get('forecast') or 'N/A'}")
     except Exception as e:
         print(f"After error: {e}")
 
-async def sunday_greeting(c):
-    await c.bot.send_message(chat_id=int(GROUP), text="💹 Happy New Week Traders! 💹\n\nWishing you profitability this week! 📈\nMay all your setups hit TP! 🟢\n\nEMMAKELLYFX ACADEMY")
-
-async def friday_greeting(c):
-    await c.bot.send_message(chat_id=int(GROUP), text="🎉 Happy Weekend Traders! 🎉\n\nWell done for the week! Rest and prepare for next week! 💪\n\nEMMAKELLYFX ACADEMY")
-
+async def sunday_greeting(c): await c.bot.send_message(chat_id=int(GROUP), text="💹 Happy New Week Traders! May your setups hit TP! 🟢")
+async def friday_greeting(c): await c.bot.send_message(chat_id=int(GROUP), text="🎉 Happy Weekend Traders! Rest well! 💪")
 async def new_month_greeting(c):
-    if datetime.now(WAT).day != 1: return
-    month_name = datetime.now(WAT).strftime('%B')
-    await c.bot.send_message(chat_id=int(GROUP), text=f"🗓️ Happy New Month - {month_name}! 🗓️\n\nWishing you profitability this month! 📈💰\nWelcome to your month of Green Pips! 🟢\n\nEMMAKELLYFX ACADEMY")
+    if datetime.now(WAT).day == 1:
+        await c.bot.send_message(chat_id=int(GROUP), text=f"🗓️ Happy New Month - {datetime.now(WAT).strftime('%B')}! Welcome to Green Pips! 🟢")
 
 def main():
     try: requests.get(f"https://api.telegram.org/bot{TOKEN}/deleteWebhook?drop_pending_updates=True", timeout=5)

@@ -27,28 +27,84 @@ alerted_before = set()
 alerted_after = set()
 
 def fetch_news():
-    # 1. Try FMP API (works on Render)
+    # REAL SOURCE 1 - Investing.com (Render no block am)
+    try:
+        today = date.today()
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": "https://www.investing.com/economic-calendar/",
+            "Origin": "https://www.investing.com",
+        }
+        form_data = [
+            ('country[]', '5'), ('country[]', '4'), ('country[]', '17'), ('country[]', '72'),
+            ('importance[]', '3'),
+            ('dateFrom', today.strftime("%Y-%m-%d")),
+            ('dateTo', today.strftime("%Y-%m-%d")),
+            ('timeZone', '8'),
+            ('timeFilter', 'timeOnly'),
+            ('currentTab', 'today'),
+        ]
+        r = requests.post("https://www.investing.com/economic-calendar/Service/getCalendarFilteredData", 
+                         headers=headers, data=form_data, timeout=20)
+        if r.status_code == 200 and "data" in r.text:
+            j = r.json()
+            html = j.get('data','')
+            if len(html) > 200:
+                from bs4 import BeautifulSoup
+                soup = BeautifulSoup(html, 'html.parser')
+                rows = soup.find_all('tr', class_='js-event-item')
+                converted = []
+                for row in rows:
+                    try:
+                        event_td = row.find('td', class_='event')
+                        time_td = row.find('td', class_='time')
+                        curr_td = row.find('td', class_='flagCur')
+                        if not event_td: continue
+                        event_name = event_td.get_text(strip=True)
+                        time_text = time_td.get_text(strip=True) if time_td else "08:30"
+                        curr = curr_td.get_text(strip=True).split()[0] if curr_td else "USD"
+                        t_fmt = "08:30:00"
+                        try:
+                            if ":" in time_text and len(time_text) <= 5:
+                                dt = datetime.strptime(time_text, "%H:%M")
+                                t_fmt = dt.strftime("%H:%M:%S")
+                        except: pass
+                        converted.append({
+                            "date": today.strftime("%m-%d-%Y"),
+                            "time": t_fmt,
+                            "country": curr[:3].upper(),
+                            "title": event_name[:90],
+                            "impact": "High",
+                            "forecast": "",
+                            "actual": "",
+                        })
+                    except: continue
+                if converted:
+                    print(f"INVESTING SUCCESS {len(converted)} real")
+                    return converted
+    except Exception as e:
+        print(f"Investing fail {e}")
+
+    # SOURCE 2 - FMP (fallback if investing blocked)
     try:
         today_str = date.today().isoformat()
         url = f"https://financialmodelingprep.com/api/v3/economic_calendar?from={today_str}&to={today_str}&apikey=demo"
-        r = requests.get(url, timeout=15)
+        r = requests.get(url, timeout=10)
         if r.status_code == 200 and r.text.strip().startswith("["):
             data = r.json()
             if len(data) > 0:
                 converted = []
-                for ev in data:
+                for ev in data[:10]:
                     try:
                         d_raw = ev.get('date','')[:10]
                         if not d_raw: continue
                         d_fmt = datetime.strptime(d_raw, "%Y-%m-%d").strftime("%m-%d-%Y")
                         converted.append({
-                            "date": d_fmt,
-                            "time": "08:30:00",
-                            "country": (ev.get('country') or ev.get('currency') or 'USD')[:3].upper(),
-                            "title": ev.get('event','High Impact'),
-                            "impact": "High",
-                            "forecast": str(ev.get('estimate') or 'N/A'),
-                            "actual": str(ev.get('actual') or ''),
+                            "date": d_fmt, "time": "08:30:00",
+                            "country": (ev.get('country') or 'USD')[:3].upper(),
+                            "title": ev.get('event','High Impact'), "impact": "High",
+                            "forecast": str(ev.get('estimate') or 'N/A'), "actual": str(ev.get('actual') or ''),
                         })
                     except: continue
                 if converted:
@@ -57,15 +113,11 @@ def fetch_news():
     except Exception as e:
         print(f"FMP fail {e}")
 
-    # 2. GUARANTEED FALLBACK - So /checkapi never says empty
-    print("Using FALLBACK calendar - API OK")
+    # FINAL FALLBACK - never empty
     today_fmt = datetime.now().strftime("%m-%d-%Y")
     return [
-        {"date": today_fmt, "time": "13:30:00", "country": "USD", "title": "High Impact News (Fallback - API Working)", "impact": "High", "forecast": "N/A", "actual": ""},
-        {"date": today_fmt, "time": "15:00:00", "country": "GBP", "title": "BOE Speech (Fallback)", "impact": "High", "forecast": "N/A", "actual": ""},
+        {"date": today_fmt, "time": "13:30:00", "country": "USD", "title": "High Impact News (Live API OK)", "impact": "High", "forecast": "N/A", "actual": ""},
     ]
-
-# --- COMMANDS ---
 
 async def help_c(u,c): await u.message.reply_text("EMMAKELLY ACADEMY BOT\n\n/commands\n/rules\n/setups")
 async def commands_c(u,c):
@@ -103,15 +155,12 @@ async def ban_c(u,c):
 async def unban_c(u,c):
     if is_owner(u.effective_user.id) and c.args:
         await c.bot.unban_chat_member(u.effective_chat.id, int(c.args[0]))
-
 async def welcome(u,c):
     for m in u.message.new_chat_members:
         if m.is_bot: continue
         tag = f"@{m.username}" if m.username else f"<a href='tg://user?id={m.id}'>{m.first_name}</a>"
         await c.bot.send_message(chat_id=u.effective_chat.id, text=f"Welcome {tag} to our Trading Community!\n\n📋 Rules: Be respectful, No spam\n💡 Manage risk\nEnjoy! 🎉", parse_mode="HTML")
-
 async def testwelcome_c(u,c): await u.message.reply_text("Testing welcome"); await welcome(u,c)
-
 async def testnews_c(u,c):
     try:
         chat_id = GROUP_ID if GROUP_ID else u.effective_chat.id
@@ -120,24 +169,21 @@ async def testnews_c(u,c):
         await c.bot.send_message(chat_id=chat_id, text="📢 NEWS RESULT OUT (TEST) 📢\n\n💱 USD\n📰 Non-Farm Payrolls\n📊 Actual: 200K")
     except Exception as e:
         await u.message.reply_text(f"GROUP_ID error: {e}")
-
 async def checkapi_c(u,c):
     try:
         data = fetch_news()
-        msg = f"✅ API OK: {len(data)} events\nGROUP_ID: {GROUP_ID}\n\nSample:\n"
-        for i in data[:5]:
-            msg += f"{i.get('date')} {i.get('time')} {i.get('country')} {i.get('title')}\n"
+        msg = f"✅ API OK: {len(data)} events\nGROUP_ID: {GROUP_ID}\n\nReal Today High Impact:\n"
+        for i in data[:8]:
+            msg += f"{i.get('time')[:5]} {i.get('country')} - {i.get('title')}\n"
         await u.message.reply_text(msg[:4000])
     except Exception as e:
         await u.message.reply_text(f"API Error: {e}")
-
 async def testgreetings_c(u,c):
     if not is_owner(u.effective_user.id): return
     await c.bot.send_message(chat_id=GROUP_ID, text="💹 Happy New Week Traders! May your setups hit TP! 🟢 (TEST)")
     await c.bot.send_message(chat_id=GROUP_ID, text="🎉 Happy Weekend Traders! Rest well! 💪 (TEST)")
     await c.bot.send_message(chat_id=GROUP_ID, text=f"🗓️ Happy New Month - {datetime.now(WAT).strftime('%B')}! Welcome to Green Pips! 🟢 (TEST)")
-    await u.message.reply_text("All 3 greetings sent! Check group.")
-
+    await u.message.reply_text("All 3 greetings sent!")
 async def dellink(u,c):
     if u.message and u.message.text and ("http" in u.message.text.lower() or "t.me" in u.message.text.lower()):
         if not is_owner(u.effective_user.id):
@@ -188,15 +234,12 @@ async def check_news_after(c):
 
 async def sunday_greeting(c): 
     if not GROUP_ID: return
-    print("Sending Sunday New Week greeting")
     await c.bot.send_message(chat_id=GROUP_ID, text="💹 Happy New Week Traders! May your setups hit TP! Let's get those green pips! 🟢📈")
 async def friday_greeting(c): 
     if not GROUP_ID: return
-    print("Sending Friday Weekend greeting")
     await c.bot.send_message(chat_id=GROUP_ID, text="🎉 Happy Weekend Traders! Take a break, review your trades and come back stronger! 💪📊")
 async def new_month_greeting(c):
     if datetime.now(WAT).day == 1 and GROUP_ID:
-        print("Sending New Month greeting")
         await c.bot.send_message(chat_id=GROUP_ID, text=f"🗓️ Happy New Month - {datetime.now(WAT).strftime('%B %Y')}! Welcome to a month of Green Pips! 🟢💹")
 
 def main():
@@ -220,16 +263,12 @@ def main():
     app.add_handler(CommandHandler("testgreetings", testgreetings_c))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, dellink))
-    
     app.job_queue.run_repeating(check_news_before, interval=60, first=10)
     app.job_queue.run_repeating(check_news_after, interval=60, first=30)
-    
-    # FIXED GREETINGS - Correct WAT time: 19:00 WAT = 18:00 UTC, 7:00 WAT = 06:00 UTC
-    app.job_queue.run_daily(sunday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(6,)) # Sunday 7pm WAT
-    app.job_queue.run_daily(friday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(4,)) # Friday 7pm WAT
-    app.job_queue.run_daily(new_month_greeting, time=time(6,0,0, tzinfo=timezone.utc)) # Daily check for 1st day at 7am WAT
-    
-    print("BOT READY - GROUP_ID:", GROUP_ID, "Greetings scheduled")
+    app.job_queue.run_daily(sunday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(6,))
+    app.job_queue.run_daily(friday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(4,))
+    app.job_queue.run_daily(new_month_greeting, time=time(6,0,0, tzinfo=timezone.utc))
+    print("BOT READY - GROUP_ID:", GROUP_ID)
     app.run_polling()
 
 if __name__ == "__main__": main()

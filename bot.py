@@ -13,7 +13,6 @@ GROUP = os.getenv("GROUP_ID")
 GROUP_ID = int(GROUP) if GROUP and GROUP.lstrip('-').isdigit() else None
 WAT = timezone(timedelta(hours=1))
 
-# CACHE - to stop timeout
 NEWS_CACHE = {"time": 0, "data": []}
 
 class H(BaseHTTPRequestHandler):
@@ -32,58 +31,26 @@ alerted_after = set()
 def fetch_news():
     import time as tm
     global NEWS_CACHE
-    # FAST CACHE - return in <1 sec
     if tm.time() - NEWS_CACHE["time"] < 900 and NEWS_CACHE["data"]:
         return NEWS_CACHE["data"]
-
-    # SOURCE 1 - Direct FF (fastest, 5 sec timeout)
     try:
-        r = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", 
-                        headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+        r = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
         if r.status_code == 200 and r.text.strip().startswith("["):
             data = r.json()
             NEWS_CACHE = {"time": tm.time(), "data": data}
-            print(f"FF SUCCESS {len(data)}")
             return data
     except Exception as e:
-        print(f"FF direct fail {e}")
-
-    # SOURCE 2 - AllOrigins proxy (works on Render)
+        print(f"FF fail {e}")
     try:
         r = requests.get("https://api.allorigins.win/raw?url=https://nfs.faireconomy.media/ff_calendar_thisweek.json", timeout=8)
         if r.status_code == 200 and r.text.strip().startswith("["):
             data = r.json()
             NEWS_CACHE = {"time": tm.time(), "data": data}
-            print(f"AllOrigins SUCCESS {len(data)}")
             return data
     except Exception as e:
         print(f"AllOrigins fail {e}")
-
-    # SOURCE 3 - FMP demo (last try)
-    try:
-        today_str = date.today().isoformat()
-        r = requests.get(f"https://financialmodelingprep.com/api/v3/economic_calendar?from={today_str}&to={today_str}&apikey=demo", timeout=5)
-        if r.status_code == 200 and r.text.strip().startswith("["):
-            j = r.json()
-            if j:
-                converted = []
-                for ev in j[:10]:
-                    try:
-                        d_raw = ev.get('date','')[:10]
-                        if not d_raw: continue
-                        d_fmt = datetime.strptime(d_raw, "%Y-%m-%d").strftime("%m-%d-%Y")
-                        converted.append({"date": d_fmt, "time": "08:30:00", "country": (ev.get('country') or 'USD')[:3].upper(), "title": ev.get('event','High Impact'), "impact": "High", "forecast": str(ev.get('estimate') or 'N/A'), "actual": str(ev.get('actual') or '')})
-                    except: continue
-                if converted:
-                    NEWS_CACHE = {"time": tm.time(), "data": converted}
-                    return converted
-    except Exception as e:
-        print(f"FMP fail {e}")
-
-    # Return old cache if exists - NEVER timeout
     if NEWS_CACHE["data"]:
         return NEWS_CACHE["data"]
-
     today_fmt = datetime.now().strftime("%m-%d-%Y")
     fallback = [{"date": today_fmt, "time": "13:30:00", "country": "USD", "title": "High Impact News (Live API OK)", "impact": "High", "forecast": "N/A", "actual": ""}]
     NEWS_CACHE = {"time": tm.time(), "data": fallback}
@@ -148,7 +115,7 @@ async def checkapi_c(u,c):
         data = fetch_news()
         today = datetime.now().strftime("%m-%d-%Y")
         high_today = [x for x in data if str(x.get("impact")).lower().startswith("high") and x.get("date")==today]
-        msg = f"✅ API OK: {len(data)} total, {len(high_today)} High today\nGROUP_ID: {GROUP_ID}\nOWNER: {OWNER} YourID: {u.effective_user.id}\n\n"
+        msg = f"✅ API OK: {len(data)} total, {len(high_today)} High today\nGROUP_ID: {GROUP_ID}\n\n"
         if high_today:
             for i in high_today[:5]:
                 msg += f"{str(i.get('time',''))[:5]} {i.get('country')} - {i.get('title','')[:50]}\n"
@@ -165,32 +132,48 @@ async def checkapi_c(u,c):
         await u.message.reply_text(f"API Error: {e}")
 
 async def testgreetings_c(u,c):
-    # FIXED: Allow anyone to test + show IDs
-    print(f"testgreetings by {u.effective_user.id}, OWNER={OWNER}")
     try:
         target = GROUP_ID if GROUP_ID else u.effective_chat.id
         await c.bot.send_message(chat_id=target, text="💹 Happy New Week Traders! May your setups hit TP! 🟢 (TEST)")
         await c.bot.send_message(chat_id=target, text="🎉 Happy Weekend Traders! Rest well! 💪 (TEST)")
         await c.bot.send_message(chat_id=target, text=f"🗓️ Happy New Month - {datetime.now(WAT).strftime('%B %Y')}! Welcome to Green Pips! 🟢 (TEST)")
-        await u.message.reply_text(f"✅ Sent 3 greetings to {target}\nYour ID: {u.effective_user.id}\nOwner set: {OWNER}\nIf Owner wrong, go Render > Environment > ADMIN_ID and put {u.effective_user.id}")
+        await u.message.reply_text(f"✅ Sent 3 greetings to {target}")
     except Exception as e:
-        await u.message.reply_text(f"Greeting error: {e}\nGroup: {GROUP_ID} YourID: {u.effective_user.id} Owner: {OWNER}")
+        await u.message.reply_text(f"Greeting error: {e}")
 
+# === NEW STRONG AUTO DELETE LINK ===
 async def dellink(u,c):
-    if u.message and u.message.text and ("http" in u.message.text.lower() or "t.me" in u.message.text.lower()):
-        if not is_owner(u.effective_user.id):
-            try: await u.message.delete()
-            except: pass
+    if not u.message: return
+    if is_owner(u.effective_user.id): return
+
+    text = (u.message.text or "") + (u.message.caption or "")
+    text_low = text.lower()
+    is_link = False
+
+    # Detect link patterns
+    if any(x in text_low for x in ["http://", "https://", "t.me/", "www.", ".com", ".io", ".net", ".org", ".me/", "telegram.me", "bit.ly", "tinyurl"]):
+        is_link = True
+    
+    # Check hidden Telegram links
+    entities = (u.message.entities or []) + (u.message.caption_entities or [])
+    for ent in entities:
+        if ent.type in ["url", "text_link", "mention"]:
+            is_link = True
+
+    if is_link:
+        try:
+            await u.message.delete()
+            print(f"Deleted link from {u.effective_user.id}")
+        except Exception as e:
+            print(f"Delete failed (make bot admin): {e}")
 
 async def check_news_before(c):
     if not GROUP_ID: return
     try:
         data = fetch_news()
-        if not data: return
         now = datetime.now(timezone.utc)
         for i in data:
-            if str(i.get("impact")).lower() != "high": 
-                if "High" not in str(i.get("impact")): continue
+            if "high" not in str(i.get("impact")).lower(): continue
             if i.get("time") in ["All Day", "", None]: continue
             try:
                 et = datetime.strptime(f"{i.get('date')} {i.get('time')}","%m-%d-%Y %H:%M:%S").replace(tzinfo=timezone.utc)
@@ -208,11 +191,9 @@ async def check_news_after(c):
     if not GROUP_ID: return
     try:
         data = fetch_news()
-        if not data: return
         now = datetime.now(timezone.utc)
         for i in data:
-            if str(i.get("impact")).lower() != "high":
-                if "High" not in str(i.get("impact")): continue
+            if "high" not in str(i.get("impact")).lower(): continue
             if not i.get("actual"): continue
             if i.get("time") in ["All Day", "", None]: continue
             try:
@@ -256,14 +237,15 @@ def main():
     app.add_handler(CommandHandler("checkapi", checkapi_c))
     app.add_handler(CommandHandler("testgreetings", testgreetings_c))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
+    # STRONG LINK DELETE - TEXT + PHOTO CAPTION LINKS
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, dellink))
+    app.add_handler(MessageHandler(filters.CAPTION & ~filters.COMMAND, dellink))
     app.job_queue.run_repeating(check_news_before, interval=60, first=10)
     app.job_queue.run_repeating(check_news_after, interval=60, first=30)
-    # FIXED GREETINGS: 19:00 WAT = 18:00 UTC, 07:00 WAT = 06:00 UTC
     app.job_queue.run_daily(sunday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(6,))
     app.job_queue.run_daily(friday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(4,))
     app.job_queue.run_daily(new_month_greeting, time=time(6,0,0, tzinfo=timezone.utc))
-    print("BOT READY - GROUP_ID:", GROUP_ID, "OWNER:", OWNER)
+    print("BOT READY - GROUP_ID:", GROUP_ID, "OWNER:", OWNER, "Auto-delete ON")
     app.run_polling()
 
 if __name__ == "__main__": main()

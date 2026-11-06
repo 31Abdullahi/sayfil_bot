@@ -1,340 +1,599 @@
-import os, json, requests, asyncio, threading
-from datetime import datetime, timezone, timedelta, time
-from telegram import ChatPermissions
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
-from http.server import HTTPServer, BaseHTTPRequestHandler
+"""
+EMMAKELLY ACADEMY Telegram Bot
+python-telegram-bot v20+ | Deploy on Render
+Env: BOT_TOKEN, ADMIN_ID, GROUP_ID, PORT
+"""
 
-try: asyncio.get_event_loop()
-except: asyncio.set_event_loop(asyncio.new_event_loop())
+import asyncio
+import html
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone, time as dtime
+from functools import wraps
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
-TOKEN = os.getenv("BOT_TOKEN")
-OWNER = int(os.getenv("ADMIN_ID", "0"))
-GROUP = os.getenv("GROUP_ID")
-GROUP_ID = int(GROUP) if GROUP and GROUP.lstrip('-').isdigit() else None
-WAT = timezone(timedelta(hours=1))
-NEWS_CACHE = {"time": 0, "data": []}
+import requests
+from telegram import ChatPermissions, Update
+from telegram.constants import ChatMemberStatus, ChatType, ParseMode
+from telegram.ext import (
+    Application,
+    ChatMemberHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
-class H(BaseHTTPRequestHandler):
-    def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"Bot Live")
-    def log_message(self,*a): pass
-threading.Thread(target=lambda: HTTPServer(("0.0.0.0", int(os.getenv("PORT","10000"))), H).serve_forever(), daemon=True).start()
+# ------------------------------------------------------------------ CONFIG
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0") or 0)
+GROUP_ID = os.environ.get("GROUP_ID", "").strip()
+PORT = int(os.environ.get("PORT", "10000") or 10000)
 
-def is_owner(uid): return uid == OWNER
-def load(f): return json.load(open(f)) if os.path.exists(f) else {}
-def save(f,d): json.dump(d, open(f,"w"))
+BRAND = "EMMAKELLY ACADEMY"
+GROUPS_FILE = "groups.json"
+SETUPS_FILE = "setups.json"
+WARNS_FILE = "warns.json"
 
-# === MULTI GROUP ===
-def get_all_groups():
-    d = load("groups.json"); groups = d.get("ids", [])
-    if GROUP_ID and GROUP_ID not in groups:
-        groups.append(GROUP_ID); save("groups.json", {"ids": groups})
-    return groups
-def add_group(chat_id):
-    if chat_id > 0: return
-    d = load("groups.json"); ids = d.get("ids", [])
-    if chat_id not in ids:
-        ids.append(chat_id); save("groups.json", {"ids": ids})
+logging.basicConfig(
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    level=logging.INFO,
+    stream=sys.stdout,
+)
+log = logging.getLogger("emmakelly-bot")
 
-alerted_before = set(); alerted_after = set()
+UTC = timezone.utc
+try:
+    from zoneinfo import ZoneInfo
 
-# === ADMIN CHECK - OWNER + GROUP ADMINS ===
-async def is_admin(u,c):
-    if is_owner(u.effective_user.id): return True
-    try:
-        m = await c.bot.get_chat_member(u.effective_chat.id, u.effective_user.id)
-        return m.status in ["administrator","creator"]
-    except: return False
-async def is_group_admin_id(user_id, chat_id, bot):
-    if user_id == OWNER: return True
-    try:
-        m = await bot.get_chat_member(chat_id, user_id)
-        return m.status in ["administrator","creator"]
-    except: return False
+    WAT = ZoneInfo("Africa/Lagos")
+    ET = ZoneInfo("America/New_York")
+except Exception:  # tzdata missing -> fixed offsets
+    WAT = timezone(timedelta(hours=1))
+    ET = timezone(timedelta(hours=-5))
 
-# === NEWS - 5 SOURCES ===
-def parse_news_item(x):
-    try:
-        title = x.get("title") or x.get("event") or ""
-        country = x.get("country") or x.get("currency") or ""
-        impact = x.get("impact") or x.get("importance") or ""
-        if str(impact)=="3" or str(impact).lower()=="high": impact="High"
-        elif str(impact)=="2": impact="Medium"
-        elif str(impact)=="1": impact="Low"
-        date_s = x.get("date") or ""
-        time_s = x.get("time") or ""
-        if "-" in date_s and len(date_s)==10 and date_s[4]=="-":
-            y,m,d = date_s.split("-"); date_s = f"{m}-{d}-{y}"
-        if time_s and len(time_s)==5: time_s = time_s+":00"
-        return {"date": date_s, "time": time_s, "country": country, "title": title, "impact": impact, "forecast": x.get("forecast") or "N/A", "actual": x.get("actual") or ""}
-    except: return None
+GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
 
-def fetch_news():
-    import time as tm
-    global NEWS_CACHE
-    if tm.time() - NEWS_CACHE["time"] < 300 and NEWS_CACHE["data"]:
-        return NEWS_CACHE["data"]
-    urls = [
-        "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-        "https://www.forexfactory.com/ff_calendar_thisweek.json",
-        "https://api.allorigins.win/raw?url=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-        "https://api.codetabs.com/v1/proxy?quest=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-        "https://corsproxy.io/?url=https%3A%2F%2Fnfs.faireconomy.media%2Fff_calendar_thisweek.json",
-    ]
-    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
-    for url in urls:
+# ------------------------------------------------------------------ JSON STORAGE
+_file_lock = threading.Lock()
+
+
+def load_json(path, default):
+    with _file_lock:
         try:
-            r = requests.get(url, headers=headers, timeout=10)
-            txt = r.text.strip()
-            if r.status_code==200 and txt.startswith("["):
-                raw = r.json(); cleaned=[]
-                for item in raw:
-                    p = parse_news_item(item)
-                    if p and p["title"]: cleaned.append(p)
-                if len(cleaned)>5:
-                    print(f"✅ NEWS OK {len(cleaned)} from {url[:40]}")
-                    NEWS_CACHE = {"time": tm.time(), "data": cleaned}
-                    return cleaned
-        except Exception as e: print(f"Fail {url[:30]}: {e}")
-    if NEWS_CACHE["data"]: return NEWS_CACHE["data"]
-    print("ALL NEWS FAILED")
-    return []
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return default
 
-def parse_news_time(item):
+
+def save_json(path, data):
+    with _file_lock:
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            log.error("Could not save %s: %s", path, e)
+
+
+def get_groups():
+    return [int(g) for g in load_json(GROUPS_FILE, [])]
+
+
+def add_group_id(chat_id):
+    groups = get_groups()
+    if int(chat_id) not in groups:
+        groups.append(int(chat_id))
+        save_json(GROUPS_FILE, groups)
+        log.info("Registered new group: %s | total groups: %s", chat_id, len(groups))
+
+
+def add_group(chat):
+    """Register a group chat in groups.json (ignores private chats)."""
     try:
-        naive = datetime.strptime(f"{item.get('date')} {item.get('time')}", "%m-%d-%Y %H:%M:%S")
-        et_to_utc = (naive + timedelta(hours=5)).replace(tzinfo=timezone.utc)
-        as_utc = naive.replace(tzinfo=timezone.utc)
-        return et_to_utc, as_utc
-    except: return None, None
+        if chat and chat.type in GROUP_TYPES:
+            add_group_id(chat.id)
+    except Exception as e:
+        log.error("add_group error: %s", e)
 
-# === MEMBER COMMANDS - EVERYBODY ===
-async def help_c(u,c):
-    add_group(u.effective_chat.id)
-    await u.message.reply_text("EMMAKELLY ACADEMY BOT\n\nMEMBERS: /help /commands /rules /setups /birthday\nADMINS: /announce /pin /warn /mute /unmute /ban /unban /force_news")
-async def commands_c(u,c):
-    add_group(u.effective_chat.id)
-    if await is_admin(u,c):
-        await u.message.reply_text("ADMIN COMMANDS:\n/announce /pin /warn /mute /unmute /ban /unban\n/testwelcome /testnews /testgreetings /checkapi /debug_news /force_news /birthday\n\nMEMBER COMMANDS:\n/help /commands /rules /setups /birthday")
+
+def remove_group(chat_id):
+    groups = [g for g in get_groups() if g != int(chat_id)]
+    save_json(GROUPS_FILE, groups)
+    log.info("Removed group: %s | total groups: %s", chat_id, len(groups))
+
+
+# ------------------------------------------------------------------ KEEP ALIVE
+class KeepAliveHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"EMMAKELLY ACADEMY bot is running")
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def run_keepalive():
+    server = HTTPServer(("0.0.0.0", PORT), KeepAliveHandler)
+    log.info("Keep-alive server listening on 0.0.0.0:%s", PORT)
+    server.serve_forever()
+
+
+# ------------------------------------------------------------------ HELPERS
+def esc(s):
+    return html.escape(str(s if s is not None else ""))
+
+
+def user_mention(user):
+    if user.username:
+        return "@" + esc(user.username)
+    return f'<a href="tg://user?id={user.id}">{esc(user.full_name)}</a>'
+
+
+async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    user = update.effective_user
+    chat = update.effective_chat
+    msg = update.effective_message
+    if user and user.id == ADMIN_ID:
+        return True
+    if msg and msg.sender_chat and chat and msg.sender_chat.id == chat.id:
+        return True  # anonymous group admin
+    if not user or not chat or chat.type not in GROUP_TYPES:
+        return False
+    try:
+        m = await context.bot.get_chat_member(chat.id, user.id)
+        return m.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    except Exception as e:
+        log.warning("get_chat_member failed: %s", e)
+        return False
+
+
+async def is_admin_id(context, chat_id, user_id) -> bool:
+    if user_id == ADMIN_ID:
+        return True
+    try:
+        m = await context.bot.get_chat_member(chat_id, user_id)
+        return m.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    except Exception:
+        return False
+
+
+def admin_only(func):
+    @wraps(func)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        add_group(update.effective_chat)
+        if not await is_admin(update, context):
+            await update.effective_message.reply_text("❌ Admins only")
+            return
+        return await func(update, context)
+
+    return wrapper
+
+
+async def broadcast(bot, text, parse_mode=ParseMode.HTML):
+    groups = get_groups()
+    sent = 0
+    for gid in groups:
+        try:
+            await bot.send_message(gid, text, parse_mode=parse_mode, disable_web_page_preview=True)
+            sent += 1
+        except Exception as e:
+            log.error("Broadcast to %s failed: %s", gid, e)
+        await asyncio.sleep(0.05)
+    log.info("Broadcast sent to %s/%s groups", sent, len(groups))
+    return sent, len(groups)
+
+
+async def get_target(update: Update):
+    msg = update.effective_message
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        return msg.reply_to_message.from_user
+    await msg.reply_text("↩️ Reply to the user's message with this command.")
+    return None
+
+
+async def group_only(update: Update) -> bool:
+    if update.effective_chat.type not in GROUP_TYPES:
+        await update.effective_message.reply_text("Use this command inside a group.")
+        return False
+    return True
+
+
+# ------------------------------------------------------------------ TEXTS
+RULES_TEXT = (
+    "📜 <b>Group Rules</b>\n\n"
+    "1. Be respectful\n"
+    "2. No spam / No links for members\n"
+    "3. No porn\n"
+    "4. No scams\n"
+    "5. Manage risk"
+)
+
+MEMBER_COMMANDS = (
+    "👤 <b>Member Commands</b>\n"
+    "/help - Show bot help\n"
+    "/commands - Show commands\n"
+    "/rules - Group rules\n"
+    "/setups - Last 5 setups\n"
+    "/birthday @name - Birthday message (or reply to someone)"
+)
+
+ADMIN_COMMANDS = (
+    "🛡️ <b>Admin Commands</b>\n"
+    "/announce [msg] - Announce to all groups (or reply)\n"
+    "/pin - Pin replied message\n"
+    "/warn - Warn replied user\n"
+    "/mute - Mute replied user\n"
+    "/unmute - Unmute replied user\n"
+    "/ban - Ban replied user\n"
+    "/unban [user_id] - Unban by ID\n"
+    "/testwelcome - Test welcome\n"
+    "/testnews - Test news alerts\n"
+    "/testgreetings - Test greetings\n"
+    "/checkapi - News API status\n"
+    "/debug_news - News debug info\n"
+    "/force_news - Force send today's High news"
+)
+
+
+def welcome_text(mention):
+    return (
+        f"Welcome {mention} to our Trading Community! 🎉\n\n"
+        "<b>Rules:</b>\n"
+        "• Be respectful\n"
+        "• No spam\n"
+        "• Manage risk\n\n"
+        "Enjoy! 💹"
+    )
+
+
+def birthday_text(name_html):
+    return (
+        f"🎂 <b>Happy Birthday {name_html}!</b> 🎉\n\n"
+        "May your year be full of green pips, clean setups and big wins.\n"
+        "Trade smart, risk small, win big.\n\n"
+        f"— From {BRAND}"
+    )
+
+
+SUNDAY_TEXT = "💹 Happy New Week Traders! May your setups hit TP! Let's get those green pips!"
+FRIDAY_TEXT = "🎉 Happy Weekend Traders! Take a break, review your trades and come back stronger!"
+
+
+def new_month_text():
+    now = datetime.now(WAT)
+    return f"🗓️ Happy New Month - {now.strftime('%B %Y')}! Welcome to a month of Green Pips!"
+
+
+# ------------------------------------------------------------------ MEMBER COMMANDS
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    add_group(update.effective_chat)
+    await update.effective_message.reply_text(
+        f"🤖 <b>{BRAND} Bot</b>\n\n"
+        "I keep the community clean and send trading news alerts & greetings.\n\n"
+        "• Links from members are auto-deleted\n"
+        "• High-impact news alerts (WAT)\n"
+        "• Use /commands to see what you can do\n"
+        "• Use /rules to read the rules",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def cmd_commands(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    add_group(update.effective_chat)
+    text = MEMBER_COMMANDS
+    if await is_admin(update, context):
+        text = ADMIN_COMMANDS + "\n\n" + MEMBER_COMMANDS
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+async def cmd_rules(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    add_group(update.effective_chat)
+    await update.effective_message.reply_text(RULES_TEXT, parse_mode=ParseMode.HTML)
+
+
+async def cmd_setups(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    add_group(update.effective_chat)
+    setups = load_json(SETUPS_FILE, [])[-5:]
+    if not setups:
+        await update.effective_message.reply_text("No setups saved yet.")
+        return
+    lines = ["📊 <b>Last setups</b>\n"]
+    for i, s in enumerate(reversed(setups), 1):
+        lines.append(f"{i}. <i>{esc(s.get('date', ''))}</i>\n{esc(s.get('text', ''))}\n")
+    await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+async def cmd_birthday(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    add_group(update.effective_chat)
+    msg = update.effective_message
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        name = user_mention(msg.reply_to_message.from_user)
+    elif context.args:
+        name = esc(" ".join(context.args))
     else:
-        await u.message.reply_text("MEMBER COMMANDS:\n/help /commands /rules /setups /birthday\n\nAsk admin for other commands")
-async def rules_c(u,c):
-    add_group(u.effective_chat.id)
-    await u.message.reply_text("📋 RULES:\n1. Be respectful\n2. No spam / No links (members only)\n3. No porn, No scams\n4. Manage your risk")
-async def setups_c(u,c):
-    add_group(u.effective_chat.id)
-    s = load("setups.json").get("list", [])
-    await u.message.reply_text("No setups yet" if not s else "\n".join(s[-5:]))
-async def birthday_c(u,c):
-    add_group(u.effective_chat.id)
-    name = " ".join(c.args) if c.args else ""
-    if u.message.reply_to_message: name = u.message.reply_to_message.from_user.first_name
-    if not name: name = "Trader"
-    await u.message.reply_text(f"🎂 Happy Birthday {name}!\n\nMay your year be full of green pips, clean setups and big wins. 🟢📈\n\nTrade smart, risk small, win big!\nEnjoy your day! 🎉\n- From EMMAKELLY ACADEMY")
+        name = user_mention(update.effective_user)
+    await msg.reply_text(birthday_text(name), parse_mode=ParseMode.HTML)
 
-# === ADMIN COMMANDS - ADMINS ONLY ===
-async def announce_c(u,c):
-    if not await is_admin(u,c): await u.message.reply_text("❌ Admins only"); return
-    add_group(u.effective_chat.id)
-    msg = " ".join(c.args) or (u.message.reply_to_message.text if u.message.reply_to_message else "")
-    if not msg: return
-    s = load("setups.json").get("list", []); s.append(msg); save("setups.json", {"list": s[-20:]})
-    for gid in get_all_groups():
-        try: await c.bot.send_message(chat_id=gid, text=msg)
-        except: pass
-async def pin_c(u,c):
-    if not await is_admin(u,c): return
-    if u.message.reply_to_message: await c.bot.pin_chat_message(u.effective_chat.id, u.message.reply_to_message.message_id)
-async def warn_c(u,c):
-    if not await is_admin(u,c): return
-    if u.message.reply_to_message:
-        w=load("warns.json"); k=str(u.message.reply_to_message.from_user.id); w[k]=w.get(k,0)+1; save("warns.json",w)
-        await u.message.reply_text(f"⚠️ Warned {w[k]} times")
-async def mute_c(u,c):
-    if not await is_admin(u,c): return
-    if u.message.reply_to_message: await c.bot.restrict_chat_member(u.effective_chat.id, u.message.reply_to_message.from_user.id, ChatPermissions(can_send_messages=False))
-async def unmute_c(u,c):
-    if not await is_admin(u,c): return
-    if u.message.reply_to_message:
-        p=ChatPermissions(can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True, can_add_web_page_previews=True)
-        await c.bot.restrict_chat_member(u.effective_chat.id, u.message.reply_to_message.from_user.id, permissions=p)
-async def ban_c(u,c):
-    if not await is_admin(u,c): return
-    if u.message.reply_to_message: await c.bot.ban_chat_member(u.effective_chat.id, u.message.reply_to_message.from_user.id)
-async def unban_c(u,c):
-    if not await is_admin(u,c): return
-    if c.args: await c.bot.unban_chat_member(u.effective_chat.id, int(c.args[0]))
 
-# === WELCOME ===
-async def welcome(u,c):
-    add_group(u.effective_chat.id)
-    for m in u.message.new_chat_members:
-        if m.is_bot: continue
-        tag = f"@{m.username}" if m.username else f"<a href='tg://user?id={m.id}'>{m.first_name}</a>"
-        await c.bot.send_message(chat_id=u.effective_chat.id, text=f"Welcome {tag} to our Trading Community!\n\n📋 Rules: Be respectful, No spam\n💡 Manage risk\nEnjoy! 🎉", parse_mode="HTML")
-async def testwelcome_c(u,c):
-    if not await is_admin(u,c): return
-    add_group(u.effective_chat.id); await welcome(u,c)
+# ------------------------------------------------------------------ ADMIN COMMANDS
+@admin_only
+async def cmd_announce(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    text = " ".join(context.args).strip() if context.args else ""
+    if not text and msg.reply_to_message:
+        text = (msg.reply_to_message.text or msg.reply_to_message.caption or "").strip()
+    if not text:
+        await msg.reply_text("Usage: /announce [message] or reply to a message.")
+        return
+    setups = load_json(SETUPS_FILE, [])
+    setups.append({"text": text, "date": datetime.now(WAT).strftime("%Y-%m-%d %I:%M %p WAT")})
+    save_json(SETUPS_FILE, setups[-20:])
+    sent, total = await broadcast(
+        context.bot, f"📢 <b>ANNOUNCEMENT</b>\n\n{esc(text)}\n\n— {BRAND}"
+    )
+    await msg.reply_text(f"✅ Sent to {sent}/{total} groups.")
 
-# === NEWS TEST / DEBUG ===
-async def checkapi_c(u,c):
-    if not await is_admin(u,c): await u.message.reply_text("❌ Admins only"); return
-    data = fetch_news(); today = datetime.now().strftime("%m-%d-%Y")
-    high = [x for x in data if "high" in str(x.get("impact")).lower() and x.get("date")==today]
-    msg = f"✅ API: {len(data)} total, {len(high)} High today ({today})\nGroups: {get_all_groups()}\n\n"
-    for i in (high[:8] if high else data[:8]): msg += f"{str(i.get('time',''))[:5]} {i.get('country')} - {i.get('title','')[:50]} [{i.get('impact')}] Actual:{i.get('actual')}\n"
-    if not data: msg += "\n❌ NO DATA - Check Render logs"
-    await u.message.reply_text(msg[:4000])
-async def debug_news_c(u,c):
-    if not await is_admin(u,c): return
-    data = fetch_news(); now_utc = datetime.now(timezone.utc); now_wat = datetime.now(WAT)
-    msg = f"DEBUG\nUTC: {now_utc.strftime('%H:%M %m-%d-%Y')}\nWAT: {now_wat.strftime('%H:%M %m-%d-%Y')}\nTotal: {len(data)}\n\nNext High:\n"
-    for i in data:
-        if "high" not in str(i.get("impact")).lower(): continue
-        et_utc, as_utc = parse_news_time(i)
-        if not et_utc: continue
-        for et in [et_utc, as_utc]:
-            diff = (et-now_utc).total_seconds()/60
-            if -60 < diff < 300:
-                msg += f"{i.get('country')} {i.get('title')[:30]} {i.get('date')} {i.get('time')} diff {int(diff)}m\n"; break
-    await u.message.reply_text(msg[:4000] if msg else "No upcoming high news")
-async def force_news_c(u,c):
-    if not await is_admin(u,c): return
-    data = fetch_news(); today = datetime.now().strftime("%m-%d-%Y")
-    high = [x for x in data if "high" in str(x.get("impact")).lower() and x.get("date")==today]
-    if not high: high = [{"country":"USD","title":"Test High News (Force)","time":"13:30:00","date":today,"forecast":"N/A","actual":""}]
-    for i in high[:3]:
-        txt = f"🚨 HIGH IMPACT NEWS ALERT (FORCE) 🚨\n\n💱 {i.get('country')}\n📰 {i.get('title')}\n⏰ {i.get('time')} | Forecast: {i.get('forecast')}"
-        for gid in get_all_groups():
-            try: await c.bot.send_message(chat_id=gid, text=txt)
-            except: pass
-    await u.message.reply_text(f"✅ Forced {len(high[:3])} news to {len(get_all_groups())} groups")
-async def testnews_c(u,c):
-    if not await is_admin(u,c): return
-    add_group(u.effective_chat.id)
-    for gid in get_all_groups():
-        try:
-            await c.bot.send_message(chat_id=gid, text="🚨 HIGH IMPACT NEWS ALERT (TEST) 🚨\n\n💱 USD\n📰 Non-Farm Payrolls\n⏰ 07:30 PM WAT (in 10 mins)")
-            await c.bot.send_message(chat_id=gid, text="📢 NEWS RESULT OUT (TEST) 📢\n\n💱 USD\n📰 Non-Farm Payrolls\n📊 Actual: 200K")
-        except: pass
-    await u.message.reply_text(f"Sent to {len(get_all_groups())} groups")
-async def testgreetings_c(u,c):
-    if not await is_admin(u,c): return
-    add_group(u.effective_chat.id)
-    for gid in get_all_groups():
-        try:
-            await c.bot.send_message(chat_id=gid, text="💹 Happy New Week Traders! (TEST)")
-            await c.bot.send_message(chat_id=gid, text="🎉 Happy Weekend Traders! (TEST)")
-            await c.bot.send_message(chat_id=gid, text=f"🗓️ Happy New Month - {datetime.now(WAT).strftime('%B %Y')}! (TEST)")
-            await c.bot.send_message(chat_id=gid, text="🎂 Happy Birthday Trader! (TEST) May your year be full of green pips! 🟢📈")
-        except: pass
-    await u.message.reply_text(f"✅ Sent to {len(get_all_groups())} groups")
 
-# === AUTO DELETE LINK - ADMINS ONLY CAN SEND ===
-async def dellink(u,c):
-    if not u.message: return
-    chat_id = u.effective_chat.id; add_group(chat_id)
-    if await is_group_admin_id(u.effective_user.id, chat_id, c.bot): return
-    text = (u.message.text or "") + (u.message.caption or ""); text_low = text.lower()
-    is_link = False
-    if any(x in text_low for x in ["http://","https://","t.me/","www.",".com",".io",".net",".org","telegram.me","bit.ly"]): is_link=True
-    entities = (u.message.entities or []) + (u.message.caption_entities or [])
-    for ent in entities:
-        if ent.type in ["url","text_link"]: is_link=True
-    if is_link:
-        try: await u.message.delete()
-        except: pass
-
-# === NEWS AUTO ALERT - EVERY 30s ===
-async def check_news_before(c):
+@admin_only
+async def cmd_pin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    if not await group_only(update):
+        return
+    if not msg.reply_to_message:
+        await msg.reply_text("↩️ Reply to the message you want to pin.")
+        return
     try:
-        data = fetch_news(); now = datetime.now(timezone.utc)
-        for i in data:
-            if "high" not in str(i.get("impact")).lower(): continue
-            if i.get("time") in ["All Day","",None]: continue
-            et_utc, as_utc = parse_news_time(i)
-            if not et_utc: continue
-            for et in [et_utc, as_utc]:
-                diff = (et-now).total_seconds()/60
-                key = f"{i.get('date')}{i.get('time')}{i.get('title')}"
-                if 5 <= diff <= 20 and key not in alerted_before:
-                    alerted_before.add(key)
-                    wt = et.astimezone(WAT).strftime('%I:%M %p WAT')
-                    txt = f"🚨 HIGH IMPACT NEWS ALERT 🚨\n\n💱 {i.get('country')}\n📰 {i.get('title')}\n⏰ {wt} (in {int(diff)} mins)\n📊 Forecast: {i.get('forecast') or 'N/A'}\n\n⚠️ Avoid trading {i.get('country')} pairs!"
-                    for gid in get_all_groups():
-                        try: await c.bot.send_message(chat_id=gid, text=txt)
-                        except: pass
-                    break
-    except Exception as e: print(f"Before error: {e}")
-async def check_news_after(c):
+        await context.bot.pin_chat_message(update.effective_chat.id, msg.reply_to_message.message_id)
+        await msg.reply_text("📌 Pinned.")
+    except Exception as e:
+        await msg.reply_text(f"❌ Could not pin: {esc(e)}")
+
+
+@admin_only
+async def cmd_warn(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await group_only(update):
+        return
+    target = await get_target(update)
+    if not target:
+        return
+    chat_id = update.effective_chat.id
+    if await is_admin_id(context, chat_id, target.id):
+        await update.effective_message.reply_text("❌ I can't warn an admin.")
+        return
+    warns = load_json(WARNS_FILE, {})
+    key = f"{chat_id}:{target.id}"
+    warns[key] = warns.get(key, 0) + 1
+    save_json(WARNS_FILE, warns)
+    await update.effective_message.reply_text(
+        f"⚠️ {user_mention(target)} has been warned. Total warns: <b>{warns[key]}</b>",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+@admin_only
+async def cmd_mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await group_only(update):
+        return
+    target = await get_target(update)
+    if not target:
+        return
+    chat_id = update.effective_chat.id
+    if await is_admin_id(context, chat_id, target.id):
+        await update.effective_message.reply_text("❌ I can't mute an admin.")
+        return
     try:
-        data = fetch_news(); now = datetime.now(timezone.utc)
-        for i in data:
-            if "high" not in str(i.get("impact")).lower(): continue
-            if not i.get("actual"): continue
-            if i.get("time") in ["All Day","",None]: continue
-            et_utc, as_utc = parse_news_time(i)
-            if not et_utc: continue
-            for et in [et_utc, as_utc]:
-                diff = (now-et).total_seconds()/60
-                key = f"{i.get('date')}{i.get('time')}{i.get('title')}_after"
-                if 0 <= diff <= 15 and key not in alerted_after:
-                    alerted_after.add(key)
-                    txt = f"📢 NEWS RESULT OUT 📢\n\n💱 {i.get('country')}\n📰 {i.get('title')}\n📊 Actual: {i.get('actual')} | Forecast: {i.get('forecast') or 'N/A'}\n\nMarket go move now! 📈"
-                    for gid in get_all_groups():
-                        try: await c.bot.send_message(chat_id=gid, text=txt)
-                        except: pass
-                    break
-    except Exception as e: print(f"After error: {e}")
+        await context.bot.restrict_chat_member(
+            chat_id, target.id, ChatPermissions(can_send_messages=False)
+        )
+        await update.effective_message.reply_text(
+            f"🔇 {user_mention(target)} has been muted.", parse_mode=ParseMode.HTML
+        )
+    except Exception as e:
+        await update.effective_message.reply_text(f"❌ Could not mute: {esc(e)}")
 
-# === GREETINGS AUTO ===
-async def sunday_greeting(c):
-    txt = "💹 Happy New Week Traders! May your setups hit TP! Let's get those green pips! 🟢📈"
-    for gid in get_all_groups():
-        try: await c.bot.send_message(chat_id=gid, text=txt)
-        except: pass
-async def friday_greeting(c):
-    txt = "🎉 Happy Weekend Traders! Take a break, review your trades and come back stronger! 💪📊"
-    for gid in get_all_groups():
-        try: await c.bot.send_message(chat_id=gid, text=txt)
-        except: pass
-async def new_month_greeting(c):
-    if datetime.now(WAT).day == 1:
-        txt = f"🗓️ Happy New Month - {datetime.now(WAT).strftime('%B %Y')}! Welcome to a month of Green Pips! 🟢💹"
-        for gid in get_all_groups():
-            try: await c.bot.send_message(chat_id=gid, text=txt)
-            except: pass
 
-def main():
-    try: requests.get(f"https://api.telegram.org/bot{TOKEN}/deleteWebhook?drop_pending_updates=True", timeout=5)
-    except: pass
-    app = ApplicationBuilder().token(TOKEN).build()
-    app.add_handler(CommandHandler("help", help_c))
-    app.add_handler(CommandHandler("commands", commands_c))
-    app.add_handler(CommandHandler("rules", rules_c))
-    app.add_handler(CommandHandler("setups", setups_c))
-    app.add_handler(CommandHandler("birthday", birthday_c))
-    app.add_handler(CommandHandler("announce", announce_c))
-    app.add_handler(CommandHandler("pin", pin_c))
-    app.add_handler(CommandHandler("warn", warn_c))
-    app.add_handler(CommandHandler("mute", mute_c))
-    app.add_handler(CommandHandler("unmute", unmute_c))
-    app.add_handler(CommandHandler("ban", ban_c))
-    app.add_handler(CommandHandler("unban", unban_c))
-    app.add_handler(CommandHandler("testwelcome", testwelcome_c))
-    app.add_handler(CommandHandler("testnews", testnews_c))
-    app.add_handler(CommandHandler("checkapi", checkapi_c))
-    app.add_handler(CommandHandler("debug_news", debug_news_c))
-    app.add_handler(CommandHandler("force_news", force_news_c))
-    app.add_handler(CommandHandler("testgreetings", testgreetings_c))
-    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, dellink))
-    app.add_handler(MessageHandler(filters.CAPTION & ~filters.COMMAND, dellink))
-    app.job_queue.run_repeating(check_news_before, interval=30, first=10)
-    app.job_queue.run_repeating(check_news_after, interval=30, first=20)
-    app.job_queue.run_daily(sunday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(6,))
-    app.job_queue.run_daily(friday_greeting, time=time(18,0,0, tzinfo=timezone.utc), days=(4,))
-    app.job_queue.run_daily(new_month_greeting, time=time(6,0,0, tzinfo=timezone.utc))
-    print("FINAL COMBINED BOT READY - Groups:", get_all_groups())
-    app.run_polling()
+@admin_only
+async def cmd_unmute(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await group_only(update):
+        return
+    target = await get_target(update)
+    if not target:
+        return
+    perms = ChatPermissions(
+        can_send_messages=True,
+        can_send_audios=True,
+        can_send_documents=True,
+        can_send_photos=True,
+        can_send_videos=True,
+        can_send_video_notes=True,
+        can_send_voice_notes=True,
+        can_send_polls=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+        can_invite_users=True,
+        can_pin_messages=False,
+        can_change_info=False,
+    )
+    try:
+        await context.bot.restrict_chat_member(update.effective_chat.id, target.id, perms)
+        await update.effective_message.reply_text(
+            f"🔊 {user_mention(target)} has been unmuted.", parse_mode=ParseMode.HTML
+        )
+    except Exception as e:
+        await update.effective_message.reply_text(f"❌ Could not unmute: {esc(e)}")
 
-if __name__ == "__main__": main()
+
+@admin_only
+async def cmd_ban(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await group_only(update):
+        return
+    target = await get_target(update)
+    if not target:
+        return
+    chat_id = update.effective_chat.id
+    if await is_admin_id(context, chat_id, target.id):
+        await update.effective_message.reply_text("❌ I can't ban an admin.")
+        return
+    try:
+        await context.bot.ban_chat_member(chat_id, target.id)
+        await update.effective_message.reply_text(
+            f"🚫 {user_mention(target)} has been banned.", parse_mode=ParseMode.HTML
+        )
+    except Exception as e:
+        await update.effective_message.reply_text(f"❌ Could not ban: {esc(e)}")
+
+
+@admin_only
+async def cmd_unban(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await group_only(update):
+        return
+    if not context.args or not context.args[0].lstrip("-").isdigit():
+        await update.effective_message.reply_text("Usage: /unban [user_id]")
+        return
+    try:
+        await context.bot.unban_chat_member(
+            update.effective_chat.id, int(context.args[0]), only_if_banned=True
+        )
+        await update.effective_message.reply_text(f"✅ User {esc(context.args[0])} unbanned.")
+    except Exception as e:
+        await update.effective_message.reply_text(f"❌ Could not unban: {esc(e)}")
+
+
+@admin_only
+async def cmd_testwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(
+        welcome_text(user_mention(update.effective_user)), parse_mode=ParseMode.HTML
+    )
+
+
+@admin_only
+async def cmd_testnews(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    now = datetime.now(UTC)
+    ev = test_event()
+    await broadcast(context.bot, news_before_text(ev, now + timedelta(minutes=10), 10))
+    ev["actual"] = "3.4%"
+    await broadcast(context.bot, news_after_text(ev))
+    await update.effective_message.reply_text("✅ Test news (BEFORE + AFTER) sent to all groups.")
+
+
+@admin_only
+async def cmd_testgreetings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await broadcast(context.bot, SUNDAY_TEXT)
+    await broadcast(context.bot, FRIDAY_TEXT)
+    await broadcast(context.bot, new_month_text())
+    await broadcast(context.bot, birthday_text("Trader"))
+    await update.effective_message.reply_text("✅ Test greetings sent to all groups.")
+
+
+# ------------------------------------------------------------------ NEWS ENGINE
+NEWS_SOURCES = [
+    "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+    "https://www.forexfactory.com/ff_calendar_thisweek.json",
+    "https://api.allorigins.win/raw?url=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+    "https://api.codetabs.com/v1/proxy?quest=https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+    "https://corsproxy.io/?url=https%3A%2F%2Fnfs.faireconomy.media%2Fff_calendar_thisweek.json",
+]
+HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "application/json,text/plain,*/*",
+}
+CACHE_SECONDS = 300
+NEWS_CACHE = {"data": None, "ts": 0.0, "source": None}
+
+alerted_before = set()
+alerted_after = set()
+
+
+def fetch_news(force=False):
+    """Blocking. Tries 5 sources in order, caches 5 minutes."""
+    now = time.time()
+    if not force and NEWS_CACHE["data"] is not None and now - NEWS_CACHE["ts"] < CACHE_SECONDS:
+        return NEWS_CACHE["data"]
+
+    for i, url in enumerate(NEWS_SOURCES, 1):
+        try:
+            r = requests.get(url, headers=HTTP_HEADERS, timeout=15)
+            r.raise_for_status()
+            data = r.json()
+            if isinstance(data, dict):
+                data = data.get("events") or data.get("data") or []
+            if not isinstance(data, list) or not data:
+                raise ValueError("empty or invalid JSON")
+            NEWS_CACHE.update(data=data, ts=time.time(), source=i)
+            log.info("NEWS OK: source %s succeeded, %s events fetched", i, len(data))
+            return data
+        except Exception as e:
+            log.warning("NEWS FAIL: source %s failed: %s", i, e)
+
+    log.error("NEWS: all 5 sources failed")
+    # retry again in ~60s instead of hammering every 30s
+    NEWS_CACHE["ts"] = now - (CACHE_SECONDS - 60)
+    return NEWS_CACHE["data"] or []
+
+
+def norm_impact(v):
+    s = str(v or "").strip().lower()
+    if s in ("3", "high"):
+        return "High"
+    if s in ("2", "medium"):
+        return "Medium"
+    if s in ("1", "low"):
+        return "Low"
+    return "Other"
+
+
+def parse_date(s):
+    s = str(s or "").strip()[:10]
+    for fmt in ("%Y-%m-%d", "%m-%d-%Y"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_time(s):
+    s = str(s or "").strip().lower().replace(" ", "")
+    if not s or "day" in s or "tentative" in s:
+        return None
+    for fmt in ("%I:%M%p", "%I%p", "%H:%M:%S", "%H:%M"):
+        try:
+            return datetime.strptime(s, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def event_times_utc(raw):
+    """Return list of possible UTC datetimes. [] means skip (All Day etc)."""
+    date_s = str(raw.get("date") or "").strip()
+    time_s = str(raw.get("time") or "").strip()
+
+    # ISO format with timezone offset (the real feed): exact
+    if "T" in date_s:
+        try:
+            d = datetime.fromisoformat(date_s.replace("Z", "+00:00"))
+            if d.tzinfo is not None:
+                return [d.astimezone(UTC)]
+            return _dedupe([d.replace(tzinfo=ET).astimezone(UTC), d.replace(tzinfo=UTC)])
+        except Exception:
+            return []
+
+    d = parse_date(date_s)
+    t = parse_time(time_s)
+    if not d or not t:
+        return []
+    naive = datetime.co

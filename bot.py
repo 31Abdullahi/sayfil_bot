@@ -597,3 +597,362 @@ def event_times_utc(raw):
     if not d or not t:
         return []
     naive = datetime.co
+    # ET -> UTC (+5h in winter, +4h in summer) AND direct-UTC interpretation
+    return _dedupe([naive.replace(tzinfo=ET).astimezone(UTC), naive.replace(tzinfo=UTC)])
+
+
+def _dedupe(items):
+    out = []
+    for i in items:
+        if i not in out:
+            out.append(i)
+    return out
+
+
+def normalize_date_str(raw):
+    date_s = str(raw.get("date") or "").strip()
+    if "T" in date_s:
+        return date_s
+    d = parse_date(date_s)
+    return d.strftime("%m-%d-%Y") if d else date_s
+
+
+def parse_events(raw_list):
+    events = []
+    for raw in raw_list or []:
+        if not isinstance(raw, dict):
+            continue
+        times = event_times_utc(raw)
+        title = str(raw.get("title") or raw.get("event") or "").strip()
+        key = f"{normalize_date_str(raw)}|{str(raw.get('time') or '').strip()}|{title}"
+        events.append(
+            {
+                "title": title,
+                "country": str(raw.get("country") or raw.get("currency") or "").strip(),
+                "impact": norm_impact(raw.get("impact")),
+                "forecast": str(raw.get("forecast") or "").strip(),
+                "previous": str(raw.get("previous") or "").strip(),
+                "actual": str(raw.get("actual") or "").strip(),
+                "times": times,
+                "key": key,
+            }
+        )
+    return events
+
+
+def high_events():
+    raw = fetch_news()
+    return [e for e in parse_events(raw) if e["impact"] == "High" and e["times"]], len(raw or [])
+
+
+def fmt_wat(dt_utc):
+    return dt_utc.astimezone(WAT).strftime("%I:%M %p").lstrip("0") + " WAT"
+
+
+def test_event():
+    return {
+        "title": "TEST - US CPI y/y",
+        "country": "USD",
+        "impact": "High",
+        "forecast": "3.2%",
+        "previous": "3.1%",
+        "actual": "",
+        "times": [],
+        "key": "test",
+    }
+
+
+def news_before_text(ev, t_utc, mins):
+    return (
+        "🚨 <b>HIGH IMPACT NEWS ALERT</b> 🚨\n\n"
+        f"🌍 Country: <b>{esc(ev['country'])}</b>\n"
+        f"📰 {esc(ev['title'])}\n"
+        f"⏰ Time: {fmt_wat(t_utc)} (in {int(mins)} mins)\n"
+        f"📊 Forecast: {esc(ev['forecast'] or 'N/A')}\n\n"
+        f"⚠️ Warning: Avoid trading {esc(ev['country'])} pairs!"
+    )
+
+
+def news_after_text(ev):
+    return (
+        "📢 <b>NEWS RESULT OUT</b> 📢\n\n"
+        f"🌍 Country: <b>{esc(ev['country'])}</b>\n"
+        f"📰 {esc(ev['title'])}\n"
+        f"✅ Actual: <b>{esc(ev['actual'])}</b> vs Forecast: {esc(ev['forecast'] or 'N/A')}\n\n"
+        "Market go move now! 🔥"
+    )
+
+
+async def check_news(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        raw = await asyncio.to_thread(fetch_news)
+        events = parse_events(raw)
+        now = datetime.now(UTC)
+        for ev in events:
+            if ev["impact"] != "High" or not ev["times"]:
+                continue
+            key = ev["key"]
+            for t in ev["times"]:
+                diff = (t - now).total_seconds() / 60.0
+                # BEFORE: 5-20 minutes away
+                if 5 <= diff <= 20 and key not in alerted_before:
+                    alerted_before.add(key)
+                    log.info("BEFORE alert: %s (%s)", ev["title"], key)
+                    await broadcast(context.bot, news_before_text(ev, t, round(diff)))
+                    break
+                # AFTER: has actual and 0-15 minutes after release
+                if ev["actual"] and 0 <= -diff <= 15 and key not in alerted_after:
+                    alerted_after.add(key)
+                    log.info("AFTER alert: %s (%s)", ev["title"], key)
+                    await broadcast(context.bot, news_after_text(ev))
+                    break
+    except Exception as e:
+        log.exception("check_news error: %s", e)
+
+
+@admin_only
+async def cmd_checkapi(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    raw = await asyncio.to_thread(fetch_news, True)
+    if not raw:
+        await update.effective_message.reply_text(
+            f"❌ NO DATA\nGroups registered: {len(get_groups())}"
+        )
+        return
+    events = parse_events(raw)
+    highs = [e for e in events if e["impact"] == "High"]
+    today = datetime.now(WAT).date()
+    highs_today = [e for e in highs if e["times"] and e["times"][0].astimezone(WAT).date() == today]
+    lines = [
+        "📡 <b>News API Check</b>",
+        f"Source used: #{NEWS_CACHE.get('source')}",
+        f"Total news fetched: {len(raw)}",
+        f"High impact today: {len(highs_today)}",
+        f"Groups: {len(get_groups())}",
+        "",
+        "<b>First 8 High news:</b>",
+    ]
+    for e in highs[:8]:
+        when = ""
+        if e["times"]:
+            when = e["times"][0].astimezone(WAT).strftime("%a %d %b, ") + fmt_wat(e["times"][0])
+        lines.append(f"• {esc(e['country'])} - {esc(e['title'])} ({when})")
+    if not highs:
+        lines.append("None")
+    await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+@admin_only
+async def cmd_debug_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    raw = await asyncio.to_thread(fetch_news)
+    events = parse_events(raw)
+    now = datetime.now(UTC)
+    upcoming = []
+    for e in events:
+        if e["impact"] != "High":
+            continue
+        for t in e["times"]:
+            if t > now:
+                upcoming.append((t, e))
+    upcoming.sort(key=lambda x: x[0])
+    lines = [
+        "🛠 <b>Debug News</b>",
+        f"UTC now: {now.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"WAT now: {now.astimezone(WAT).strftime('%Y-%m-%d %H:%M:%S')}",
+        f"Total news: {len(raw or [])}",
+    ]
+    if upcoming:
+        t, e = upcoming[0]
+        mins = int((t - now).total_seconds() // 60)
+        lines.append(
+            f"Next High: {esc(e['country'])} - {esc(e['title'])}\n"
+            f"At: {fmt_wat(t)} | in {mins} min"
+        )
+    else:
+        lines.append("Next High: none found")
+    await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+@admin_only
+async def cmd_force_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    events, _ = await asyncio.to_thread(high_events)
+    today = datetime.now(WAT).date()
+    now = datetime.now(UTC)
+    todays = [e for e in events if e["times"][0].astimezone(WAT).date() == today]
+    if not todays:
+        await broadcast(
+            context.bot,
+            "🧪 <i>No High news today - test alert:</i>\n\n"
+            + news_before_text(test_event(), now + timedelta(minutes=10), 10),
+        )
+        await update.effective_message.reply_text("ℹ️ No High news today. Test news sent.")
+        return
+    for e in todays:
+        t = e["times"][0]
+        mins = (t - now).total_seconds() / 60
+        text = news_before_text(e, t, max(mins, 0))
+        if mins < 0:
+            text = text.replace(f"(in 0 mins)", "(already released)")
+        await broadcast(context.bot, text)
+    await update.effective_message.reply_text(f"✅ Forced {len(todays)} High news to all groups.")
+
+
+# ------------------------------------------------------------------ AUTO DELETE LINKS
+LINK_REGEX = re.compile(
+    r"(https?://|www\.|t\.me/|telegram\.me/|bit\.ly/|"
+    r"\b[a-z0-9\-]+\.(com|io|net|org)\b)",
+    re.IGNORECASE,
+)
+
+
+def has_link(message) -> bool:
+    for text, entities in (
+        (message.text, message.entities),
+        (message.caption, message.caption_entities),
+    ):
+        if text and LINK_REGEX.search(text):
+            return True
+        for ent in entities or []:
+            if ent.type in ("url", "text_link"):
+                return True
+    return False
+
+
+async def link_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or chat.type not in GROUP_TYPES:
+        return
+    add_group(chat)
+    if not user or user.is_bot or msg.sender_chat:
+        return  # bots, anonymous admins, linked channel posts
+    if not has_link(msg):
+        return
+    if await is_admin_id(context, chat.id, user.id):
+        return  # owner / admins / creator allowed
+    try:
+        await msg.delete()
+        log.info("Deleted link from member %s in %s", user.id, chat.id)
+    except Exception as e:
+        log.warning("Could not delete message in %s (is bot admin?): %s", chat.id, e)
+
+
+# ------------------------------------------------------------------ WELCOME + GROUP TRACKING
+async def welcome_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    add_group(update.effective_chat)
+    msg = update.effective_message
+    for member in msg.new_chat_members or []:
+        if member.is_bot:
+            if member.id == context.bot.id:
+                add_group(update.effective_chat)
+            continue
+        await msg.reply_text(welcome_text(user_mention(member)), parse_mode=ParseMode.HTML)
+
+
+async def track_my_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    change = update.my_chat_member
+    if not change or change.chat.type not in GROUP_TYPES:
+        return
+    status = change.new_chat_member.status
+    if status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR):
+        add_group(change.chat)
+        log.info("Bot added to group %s (%s) as %s", change.chat.id, change.chat.title, status)
+    elif status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+        remove_group(change.chat.id)
+
+
+# ------------------------------------------------------------------ GREETING JOBS
+async def job_sunday(context: ContextTypes.DEFAULT_TYPE):
+    await broadcast(context.bot, SUNDAY_TEXT)
+
+
+async def job_friday(context: ContextTypes.DEFAULT_TYPE):
+    await broadcast(context.bot, FRIDAY_TEXT)
+
+
+async def job_new_month(context: ContextTypes.DEFAULT_TYPE):
+    await broadcast(context.bot, new_month_text())
+
+
+# ------------------------------------------------------------------ STARTUP
+async def post_init(app: Application):
+    await app.bot.delete_webhook(drop_pending_updates=True)
+    log.info("Webhook deleted")
+    if GROUP_ID:
+        try:
+            add_group_id(int(GROUP_ID))
+        except ValueError:
+            log.error("GROUP_ID is not a valid integer: %s", GROUP_ID)
+    me = await app.bot.get_me()
+    log.info("Bot started as @%s | groups: %s", me.username, get_groups())
+
+
+async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
+    log.error("Unhandled error: %s", context.error)
+
+
+def main():
+    if not BOT_TOKEN:
+        raise SystemExit("BOT_TOKEN is missing")
+
+    threading.Thread(target=run_keepalive, daemon=True).start()
+
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+
+    # member commands
+    app.add_handler(CommandHandler(["start", "help"], cmd_help))
+    app.add_handler(CommandHandler("commands", cmd_commands))
+    app.add_handler(CommandHandler("rules", cmd_rules))
+    app.add_handler(CommandHandler("setups", cmd_setups))
+    app.add_handler(CommandHandler("birthday", cmd_birthday))
+
+    # admin commands
+    app.add_handler(CommandHandler("announce", cmd_announce))
+    app.add_handler(CommandHandler("pin", cmd_pin))
+    app.add_handler(CommandHandler("warn", cmd_warn))
+    app.add_handler(CommandHandler("mute", cmd_mute))
+    app.add_handler(CommandHandler("unmute", cmd_unmute))
+    app.add_handler(CommandHandler("ban", cmd_ban))
+    app.add_handler(CommandHandler("unban", cmd_unban))
+    app.add_handler(CommandHandler("testwelcome", cmd_testwelcome))
+    app.add_handler(CommandHandler("testnews", cmd_testnews))
+    app.add_handler(CommandHandler("testgreetings", cmd_testgreetings))
+    app.add_handler(CommandHandler("checkapi", cmd_checkapi))
+    app.add_handler(CommandHandler("debug_news", cmd_debug_news))
+    app.add_handler(CommandHandler("force_news", cmd_force_news))
+
+    # welcome + group tracking
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome_new_members))
+    app.add_handler(ChatMemberHandler(track_my_status, ChatMemberHandler.MY_CHAT_MEMBER))
+
+    # link filter (separate handler group so it runs alongside commands)
+    app.add_handler(
+        MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL, link_filter),
+        group=1,
+    )
+
+    app.add_error_handler(on_error)
+
+    # scheduled jobs (all via JobQueue)
+    jq = app.job_queue
+    jq.run_repeating(check_news, interval=30, first=10, name="news_check")
+    jq.run_daily(
+        job_sunday, time=dtime(18, 0, tzinfo=UTC), days=(0,),
+        name="sunday_greeting", job_kwargs={"misfire_grace_time": 600},
+    )
+    jq.run_daily(
+        job_friday, time=dtime(18, 0, tzinfo=UTC), days=(5,),
+        name="friday_greeting", job_kwargs={"misfire_grace_time": 600},
+    )
+    jq.run_monthly(
+        job_new_month, when=dtime(6, 0, tzinfo=UTC), day=1,
+        name="new_month_greeting", job_kwargs={"misfire_grace_time": 600},
+    )
+
+    log.info("Starting polling...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
+    

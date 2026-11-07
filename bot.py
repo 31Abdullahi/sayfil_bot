@@ -596,7 +596,7 @@ def event_times_utc(raw):
     t = parse_time(time_s)
     if not d or not t:
         return []
-    naive = datetime.co
+    naive = datetime.combine(d, t)
     # ET -> UTC (+5h in winter, +4h in summer) AND direct-UTC interpretation
     return _dedupe([naive.replace(tzinfo=ET).astimezone(UTC), naive.replace(tzinfo=UTC)])
 
@@ -891,6 +891,17 @@ async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
     log.error("Unhandled error: %s", context.error)
 
 
+async def self_ping(context: ContextTypes.DEFAULT_TYPE):
+    """Ping our own Render URL so the free instance stays awake."""
+    url = os.environ.get("RENDER_EXTERNAL_URL")
+    if not url:
+        return
+    try:
+        await asyncio.to_thread(requests.get, url, timeout=10)
+    except Exception as e:
+        log.warning("Self-ping failed: %s", e)
+
+
 def main():
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN is missing")
@@ -936,6 +947,7 @@ def main():
     # scheduled jobs (all via JobQueue)
     jq = app.job_queue
     jq.run_repeating(check_news, interval=30, first=10, name="news_check")
+    jq.run_repeating(self_ping, interval=600, first=60, name="self_ping")
     jq.run_daily(
         job_sunday, time=dtime(18, 0, tzinfo=UTC), days=(0,),
         name="sunday_greeting", job_kwargs={"misfire_grace_time": 600},
@@ -955,4 +967,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    

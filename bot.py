@@ -214,9 +214,9 @@ async def group_only(update: Update) -> bool:
 RULES_TEXT = (
     "📜 <b>Group Rules</b>\n\n"
     "1. Be respectful\n"
-    "2. No spam / No links for members\n"
+    "2. No spam / Do not send links"
     "3. No porn\n"
-    "4. No scams\n"
+    "4. Sending unrelated content is not allowed"
     "5. Manage risk"
 )
 

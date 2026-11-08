@@ -261,8 +261,9 @@ def welcome_text(mention):
 def birthday_text(name_html):
     return (
         f"🎂 <b>Happy Birthday {name_html}!</b> 🎉\n\n"
-        "May your year be full of green pips, clean setups and big wins.\n"
-        "Trade smart, risk small, win big.\n\n"
+        "🎂 Happy Birthday to you wishing you long life and prosperity in good health and wealth 
+May your year be full of green pips, clean setups and big wins. 🟢📈\n"
+        "Trade smart and risk small.\n\n"
         f"— From {BRAND}"
     )
 

@@ -486,7 +486,7 @@ async def cmd_testnews(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await broadcast(context.bot, news_before_text(ev, now + timedelta(minutes=10), 10))
     ev["actual"] = "3.4%"
     await broadcast(context.bot, news_after_text(ev))
-    await update.effective_message.reply_text("✅ Test news (BEFORE + AFTER) sent to all groups.")
+    await update.effective_message.reply_text(".")
 
 
 @admin_only
@@ -495,7 +495,7 @@ async def cmd_testgreetings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await broadcast(context.bot, FRIDAY_TEXT)
     await broadcast(context.bot, new_month_text())
     await broadcast(context.bot, birthday_text("Trader"))
-    await update.effective_message.reply_text("✅ Test greetings sent to all groups.")
+    await update.effective_message.reply_text(".")
 
 
 # ------------------------------------------------------------------ NEWS ENGINE
@@ -670,7 +670,7 @@ def news_before_text(ev, t_utc, mins):
         f"📰 {esc(ev['title'])}\n"
         f"⏰ Time: {fmt_wat(t_utc)} (in {int(mins)} mins)\n"
         f"📊 Forecast: {esc(ev['forecast'] or 'N/A')}\n\n"
-        f"⚠️ Warning: Avoid trading {esc(ev['country'])} pairs!"
+        f"⚠️ Warning: Be cautious when trading {esc(ev['country'])} pairs!"
     )
 
 
@@ -680,7 +680,7 @@ def news_after_text(ev):
         f"🌍 Country: <b>{esc(ev['country'])}</b>\n"
         f"📰 {esc(ev['title'])}\n"
         f"✅ Actual: <b>{esc(ev['actual'])}</b> vs Forecast: {esc(ev['forecast'] or 'N/A')}\n\n"
-        "Market go move now! 🔥"
+        
     )
 
 
@@ -794,7 +794,7 @@ async def cmd_force_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if mins < 0:
             text = text.replace(f"(in 0 mins)", "(already released)")
         await broadcast(context.bot, text)
-    await update.effective_message.reply_text(f"✅ Forced {len(todays)} High news to all groups.")
+    await update.effective_message.reply_text(f"✅ Forced {len(todays)} High news.")
 
 
 # ------------------------------------------------------------------ AUTO DELETE LINKS

@@ -251,15 +251,9 @@ ADMIN_COMMANDS = (
     "/force_news - Force send today's High news"
 )
 
-
 def welcome_text(mention):
-    return (
-        f"Welcome {mention} to our Trading Community! 🎉\n\n"
-        "<b>Rules:</b>\n"
-        "• Be respectful\n"
-        "• No spam\n"
-        "• Manage risk\n\n"
-        "Enjoy! 💹"
+    return f"Welcome {mention} to our Trading Community! 🎉\n\n" + RULES_TEXT
+
     )
 
 

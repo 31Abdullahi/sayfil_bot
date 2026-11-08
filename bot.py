@@ -252,9 +252,7 @@ ADMIN_COMMANDS = (
 )
 
 def welcome_text(mention):
-    return f"Welcome {mention} to our Trading Community! 🎉\n\n" + RULES_TEXT
-
-    )
+    return f"Welcome {mention} to our Trading Community! 🎉\n\n" + RULES_TEX
 
 
 def birthday_text(name_html):

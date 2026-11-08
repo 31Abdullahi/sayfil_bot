@@ -212,12 +212,17 @@ async def group_only(update: Update) -> bool:
 
 # ------------------------------------------------------------------ TEXTS
 RULES_TEXT = (
-    "📜 <b>Group Rules</b>\n\n"
-    "1. Be respectful\n"
-    "2. No spam / Do not send links"
-    "3. No porn\n"
-    "4. Sending unrelated content is not allowed"
-    "5. Manage risk"
+      "📋 <b>Community Rules:</b>\n"
+    "• Be respectful to all members.\n"
+    "• No spam or advertising.\n"
+    "• No pornography or NSFW content.\n"
+    "• No scams or fake signals.\n"
+    "• Use English or Nigerian Pidgin.\n\n"
+    "💡 <b>Trading Etiquette:</b>\n"
+    "• Share knowledge and help others.\n"
+    "• Discuss markets responsibly.\n"
+    "• Manage your risk.\n\n"
+    "Enjoy your stay! 🎉"
 )
 
 MEMBER_COMMANDS = (

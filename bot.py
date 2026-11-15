@@ -212,7 +212,7 @@ async def group_only(update: Update) -> bool:
 
 # ------------------------------------------------------------------ TEXTS
 RULES_TEXT = (
-      "📋 <b>Community Rules:</b>\n"
+    "📋 <b>Community Rules:</b>\n"
     "• Be respectful to all members.\n"
     "• No spam or advertising.\n"
     "• No pornography or NSFW content.\n"
@@ -251,14 +251,14 @@ ADMIN_COMMANDS = (
     "/force_news - Force send today's High news"
 )
 
+
 def welcome_text(mention):
-    return f"Welcome {mention} to our Trading Community! 🎉\n\n" + RULES_TEX
+    return f"Welcome {mention} to our Trading Community! 🎉\n\n" + RULES_TEXT
 
 
 def birthday_text(name_html):
     return (
         f"🎂 <b>Happy Birthday {name_html}!</b> 🎉\n\n"
-        "Wishing you long life and prosperity, good health and wealth.\n"
         "May your year be full of green pips, clean setups and big wins.\n"
         "Trade smart, risk small, win big.\n\n"
         f"— From {BRAND}"
@@ -483,7 +483,7 @@ async def cmd_testnews(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await broadcast(context.bot, news_before_text(ev, now + timedelta(minutes=10), 10))
     ev["actual"] = "3.4%"
     await broadcast(context.bot, news_after_text(ev))
-    await update.effective_message.reply_text(".")
+    await update.effective_message.reply_text("✅ Test news (BEFORE + AFTER) sent to all groups.")
 
 
 @admin_only
@@ -492,7 +492,7 @@ async def cmd_testgreetings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await broadcast(context.bot, FRIDAY_TEXT)
     await broadcast(context.bot, new_month_text())
     await broadcast(context.bot, birthday_text("Trader"))
-    await update.effective_message.reply_text(".")
+    await update.effective_message.reply_text("✅ Test greetings sent to all groups.")
 
 
 # ------------------------------------------------------------------ NEWS ENGINE
@@ -511,8 +511,14 @@ HTTP_HEADERS = {
 CACHE_SECONDS = 300
 NEWS_CACHE = {"data": None, "ts": 0.0, "source": None}
 
+# ---- ALERT TIMING (change these numbers if you want) ----
+ALERT_BEFORE_MIN = 10   # send alert this many minutes BEFORE the release
+RESULT_AFTER_MIN = 1    # send the result this many minutes AFTER the release
+RESULT_WAIT_MAX = 15    # keep looking for the result for this many minutes
+
 alerted_before = set()
 alerted_after = set()
+alerted_notice = set()
 
 
 def fetch_news(force=False):
@@ -667,7 +673,7 @@ def news_before_text(ev, t_utc, mins):
         f"📰 {esc(ev['title'])}\n"
         f"⏰ Time: {fmt_wat(t_utc)} (in {int(mins)} mins)\n"
         f"📊 Forecast: {esc(ev['forecast'] or 'N/A')}\n\n"
-        f"⚠️ Warning: Be cautious when trading {esc(ev['country'])} pairs!"
+        f"⚠️ Warning: Avoid trading {esc(ev['country'])} pairs!"
     )
 
 
@@ -677,7 +683,19 @@ def news_after_text(ev):
         f"🌍 Country: <b>{esc(ev['country'])}</b>\n"
         f"📰 {esc(ev['title'])}\n"
         f"✅ Actual: <b>{esc(ev['actual'])}</b> vs Forecast: {esc(ev['forecast'] or 'N/A')}\n\n"
-        
+        "Market go move now! 🔥"
+    )
+
+
+def news_out_text(ev):
+    return (
+        "📢 <b>NEWS IS OUT</b> 📢\n\n"
+        f"🌍 Country: <b>{esc(ev['country'])}</b>\n"
+        f"📰 {esc(ev['title'])}\n"
+        f"📊 Forecast: {esc(ev['forecast'] or 'N/A')}\n"
+        f"📉 Previous: {esc(ev['previous'] or 'N/A')}\n\n"
+        "Market go move now! 🔥\n"
+        "<i>Check the actual result on Forex Factory.</i>"
     )
 
 
@@ -691,19 +709,29 @@ async def check_news(context: ContextTypes.DEFAULT_TYPE):
                 continue
             key = ev["key"]
             for t in ev["times"]:
-                diff = (t - now).total_seconds() / 60.0
-                # BEFORE: 5-20 minutes away
-                if 5 <= diff <= 20 and key not in alerted_before:
+                diff = (t - now).total_seconds() / 60.0  # minutes until release
+
+                # BEFORE: ~10 minutes to release
+                if 3 <= diff <= ALERT_BEFORE_MIN + 0.5 and key not in alerted_before:
                     alerted_before.add(key)
                     log.info("BEFORE alert: %s (%s)", ev["title"], key)
-                    await broadcast(context.bot, news_before_text(ev, t, round(diff)))
+                    await broadcast(context.bot, news_before_text(ev, t, max(1, round(diff))))
                     break
-                # AFTER: has actual and 0-15 minutes after release
-                if ev["actual"] and 0 <= -diff <= 15 and key not in alerted_after:
-                    alerted_after.add(key)
-                    log.info("AFTER alert: %s (%s)", ev["title"], key)
-                    await broadcast(context.bot, news_after_text(ev))
-                    break
+
+                # AFTER: 1 minute after release -> result (or "news is out")
+                since = -diff
+                if RESULT_AFTER_MIN <= since <= RESULT_WAIT_MAX and key not in alerted_after:
+                    if ev["actual"]:
+                        alerted_after.add(key)
+                        alerted_notice.add(key)
+                        log.info("RESULT alert: %s (%s)", ev["title"], key)
+                        await broadcast(context.bot, news_after_text(ev))
+                        break
+                    if key not in alerted_notice:
+                        alerted_notice.add(key)
+                        log.info("NEWS OUT notice (no actual yet): %s (%s)", ev["title"], key)
+                        await broadcast(context.bot, news_out_text(ev))
+                        break
     except Exception as e:
         log.exception("check_news error: %s", e)
 
@@ -791,7 +819,7 @@ async def cmd_force_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if mins < 0:
             text = text.replace(f"(in 0 mins)", "(already released)")
         await broadcast(context.bot, text)
-    await update.effective_message.reply_text(f"✅ Forced {len(todays)} High news.")
+    await update.effective_message.reply_text(f"✅ Forced {len(todays)} High news to all groups.")
 
 
 # ------------------------------------------------------------------ AUTO DELETE LINKS
